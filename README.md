@@ -1,57 +1,75 @@
 # aseprite-mcp-rs
 
-本地 Aseprite MCP 服务。Rust 负责 stdio、参数校验、批处理、实时连接和图片预览，Lua 在 Aseprite 内执行绘图操作。单个二进制文件内嵌工具定义、脚本、扩展和 API 参考，运行时需要用户自行安装的 Aseprite，无需 Go 或 Node.js。锚点和事件继续使用原有的文档属性键，已有文件可以直接打开。
+**English** · [简体中文](README.zh-CN.md)
 
-## 构建和测试
+A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for Aseprite. Its **89 tools** let you edit sprites on disk or work on an open canvas, compare frames, preview animations as GIFs, and export sprite sheets for Unreal Engine.
 
-使用稳定版 Rust 和 Cargo，在项目根目录执行以下命令。最后一条命令还需安装 Aseprite。
+Rust handles stdio, argument validation, batch jobs, the live connection, and image previews. Lua runs drawing operations inside Aseprite. One executable bundles the tool definitions, scripts, bridge extension, and API reference. Existing files keep their anchor and event data because the document property keys are unchanged.
+
+## Quick start
+
+**1. Build the server.** Install Aseprite separately. Use stable Rust and Cargo to build from the repository root. The server runs without Go or Node.js.
 
 ```sh
 cargo build --release --locked
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
 ```
 
-在 macOS arm64、Aseprite 1.3.18.7 上已通过 89 个工具的代表性功能测试。其中 79 个覆盖批处理、安装或资料查询，36 个在实时会话中调用，两组有 26 个重叠。每个工具至少验证一种用法，未穷举所有选项和文件格式。剪贴板仅验证状态读取，对话框验证自动超时。
-
-端到端测试用 Python 3 标准库直接与编译产物进行 MCP 通信。批处理使用临时文件夹和独立扩展安装目录。实时测试需打开已安装匹配扩展的 Aseprite，关闭全部文档并保留空窗口。测试期间不要操作该窗口。脚本会创建并关闭测试画布，验证真实撤销、重做、选区移动、关联帧、事件和预览，再多次重连并读回未保存的像素。末尾会保留空窗口。
-
-```sh
-python3 tests/acceptance.py
-python3 tests/acceptance.py --live
-python3 tests/acceptance.py --live --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
-```
-
-确认应用还未启动时，可在实时测试中加 `--launch` 测试启动流程。通过 mcp-lazy 验证时需使用独立的空闲会话。端口被其他进程占用时，先核对会话归属。
-
-## 使用
-
-MCP 客户端以 stdio 启动 `target/release/aseprite-mcp-rs`，无需参数。经 mcp-lazy 使用时，运行 `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`。启动路径应填写绝对路径。与旧版同名服务切换前先核对配置和会话归属。不要让两个进程同时管理同一个实时编辑端口。
-
-- `status` 返回检测到的编辑器、批处理版本和桥接状态。通过 `ASEPRITE_PATH` 可指定可执行文件的路径。macOS 会自动查找应用目录和用户 Steam 的默认目录。
-- 批处理使用 `backend="batch"` 以及文件路径。每次调用启动一个无界面的编辑器。文件编辑默认回写，支持 `save` 的工具可以传 `false`。选区、撤销历史和界面状态不会跨批处理调用保留。
-- 实时编辑使用 `backend="live"`。需要加载匹配的 Aseprite MCP Bridge 扩展并连接。只有明确调用 `install_extension` 或 `launch_aseprite` 时才会尝试安装缺失的扩展，已有不同版本会报错。首次加载可能需要在应用中确认权限。默认 `auto` 优先选择已连接的窗口，否则走批处理。
-- `ASEPRITE_MCP_PORT` 默认为 41234，仅监听 127.0.0.1。设为 0 可关闭实时模式。端口被占用时可继续批处理。自定义端口需要在扩展内同步设置。`ASEPRITE_MCP_WORKDIR` 指定相对路径的基准目录，`ASEPRITE_USER_DIR` 指定扩展安装的用户目录。
-- `ASEPRITE_MCP_BATCH_TIMEOUT_MS` 和 `ASEPRITE_MCP_LIVE_TIMEOUT_MS` 分别默认为 120000 和 55000。遇到超时或连接断开，请先核对文件和画布再决定是否重试。预览限制为 16 兆像素，过大时请传 `crop`。
-- 只接入可信客户端。服务可执行 Lua、运行编辑器命令、操作本机文件和剪贴板。工作目录不提供沙箱隔离。原版扩展通过本机 WebSocket 连接，协议没有身份认证。仅需处理文件时建议关闭实时模式。
-
-## 工具定义
-
-`tools.json` 是服务端工具契约。沿用 73 个工具名，8 个包含坐标元组的工具统一使用对象。坐标写成 `{"x":1,"y":2}`，像素写成 `{"x":1,"y":2,"color":"#ff0044"}`。不再接受位置数组。帧和图层索引从 1 开始。示例在同一工作目录依次调用。
+**2. Configure your MCP client.** Start `target/release/aseprite-mcp-rs` over stdio with an **absolute path** and no arguments. For clients that use an `mcpServers` object, replace the path in this example.
 
 ```json
+{
+  "mcpServers": {
+    "aseprite-mcp": {
+      "command": "/absolute/path/to/aseprite-mcp-rs/target/release/aseprite-mcp-rs"
+    }
+  }
+}
+```
+
+**3. Check the connection.** Call `status` in your client. Check the executable path, the Aseprite version under `batch`, and the bridge state under `live`. You can try the [first example](#draw-and-read-a-pixel) with the editor closed.
+
+**Optional mcp-lazy launcher.** Use `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`. Before replacing an older installation, check which client and session own the bridge port. Only one server can listen on a given port.
+
+## Batch and live editing
+
+| `backend` | When to use it | What happens |
+| --- | --- | --- |
+| `batch` | Edit a file by path | Each call starts a headless editor. Edits save by default. Tools that accept `save` can take `false`. Selections, undo history, and UI state end with the call. |
+| `live` | Edit an open document, including unsaved changes | Requires a connected Aseprite MCP Bridge. Use this mode when the call must reach the open canvas. |
+| `auto` (default) | Use whichever backend is available | Prefers a connected editor and otherwise runs in batch mode. |
+
+For live editing, call `install_extension` and start Aseprite, or call `launch_aseprite` to do both. Only those two tools attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `status` reports `live.connected` as `true`.
+
+**Use trusted clients only.** The server can run Lua and editor commands, access local files, and use the clipboard. The working directory provides no sandbox. The local WebSocket bridge checks the connection origin and host, but the protocol has no authentication. For file-only work, set `ASEPRITE_MCP_PORT=0`.
+
+### Environment variables
+
+| Variable | Default and behavior |
+| --- | --- |
+| `ASEPRITE_PATH` | Path to the Aseprite executable. On macOS the server checks the system and user Applications folders and the default Steam installation. It also looks for `aseprite` on `PATH`. |
+| `ASEPRITE_MCP_PORT` | `41234` on `127.0.0.1` only. Set `0` to disable the bridge. A custom port must match the extension. Batch mode still works if the port is busy. |
+| `ASEPRITE_MCP_WORKDIR` | Base directory for relative paths. Defaults to the server's current directory. |
+| `ASEPRITE_USER_DIR` | Aseprite user directory where the server installs the extension. |
+| `ASEPRITE_MCP_BATCH_TIMEOUT_MS` | `120000` ms for batch calls. |
+| `ASEPRITE_MCP_LIVE_TIMEOUT_MS` | `55000` ms for live calls. |
+
+After a timeout or disconnect, check the file and canvas before retrying an edit. For a preview larger than 16 megapixels, pass a smaller `crop` to `render_preview`.
+
+## Draw and read a pixel
+
+[tools.json](tools.json) defines the tool names and arguments. The server retains the original 73 tool names. Eight tools that used coordinate tuples now take objects. Write a point as `{"x":1,"y":2}` and a pixel as `{"x":1,"y":2,"color":"#ff0044"}`. The top-left pixel is `(0,0)`. Frames and layers start at **1**.
+
+Each line below is the `params` object for one MCP `tools/call` request. Run the calls in order in an empty working directory. The first three create a 16 × 16 sprite, set one pixel, and read it back. Expect `#ff0044ff` in `rows[0][0]`.
+
+```jsonl
 {"name":"new_sprite","arguments":{"backend":"batch","file":"example.aseprite","width":16,"height":16}}
 {"name":"draw_pixels","arguments":{"backend":"batch","sprite":"example.aseprite","pixels":[{"x":1,"y":2,"color":"#ff0044"}]}}
 {"name":"get_pixels","arguments":{"backend":"batch","sprite":"example.aseprite","format":"hex","rect":{"x":1,"y":2,"width":1,"height":1}}}
 ```
 
-本机 Codex CLI 0.180.0-alpha.5.1 在隔离配置下向本地模拟模型提交了全部 89 个原生工具。通过 mcp-lazy 0.7.3 另有一个生命周期管理工具。多边形选区使用连续套索路径，替换颜色时颜色参数与帧范围分开解析。实时桥接校验连接来源与本机监听地址，重连时只对仍然打开的文档解除事件监听。
+## Batch edits and animation checks (0.2.0)
 
-## 0.2.0 新增的工具
-
-下列示例接着上面的单帧文件执行。批量编辑增加空白帧、画入像素并标记手部位置。后续调用展示读取、对比、检查和预览。
+Continue with `example.aseprite`. Add a blank frame, draw a pixel, and mark the hand position on both frames. The remaining calls inspect the anchors, compare frames, run checks, and write `example.gif`.
 
 ```jsonl
 {"name":"batch_operations","arguments":{"backend":"batch","sprite":"example.aseprite","operations":[{"tool":"add_frames","args":{"empty":true,"durationMs":125}},{"tool":"draw_pixels","args":{"frame":2,"pixels":[{"x":2,"y":1,"color":"#ff0044"}]}},{"tool":"manage_anchors","args":{"action":"set","name":"hand","points":[{"frame":1,"x":1,"y":1},{"frame":2,"x":2,"y":1}]}}]}}
@@ -62,18 +80,18 @@ MCP 客户端以 stdio 启动 `target/release/aseprite-mcp-rs`，无需参数。
 {"name":"preview_animation","arguments":{"backend":"batch","sprite":"example.aseprite","frames":[1,2],"scale":8,"file":"example.gif"}}
 ```
 
-- `batch_operations` 对同一画布依次执行 1 至 64 步。支持的 25 种编辑见工具定义中的枚举。先校验参数，再在一个事务中执行。步骤失败时回滚，实时编辑可一次撤销或重做，批处理成功后只保存一次。子步骤不能覆盖画布、后端、保存方式或跨文档复制。脚本和导出需单独调用。
-- `manage_anchors` 用名称和帧号定位挂点，`set` 合并指定点，`delete` 需要名称和帧号列表。使用画布像素坐标，左上角为 (0,0)。锚点随原生 .aseprite 或 .ase 文件保存。通过本服务增删、移动帧会更新对应帧号。手动重排时间轴或变换画布后请复核位置。
-- `analyze_sprite` 统计当前帧或指定帧的可见区域、透明度加权重心、覆盖率、轮廓边长和高频颜色。轮廓按四邻域计算，孤立像素按八邻域判断。完全透明的像素不参与颜色统计和差异计算。
-- `compare_frames` 返回 PNG 差异图和统计。绿色表示新增，红色表示消失，金色表示颜色或透明度改变。变化比例以两帧可见像素并集为分母。
-- `validate_animation` 提示空帧、相邻重复、孤立像素、画布外的图层单元边界和异常时长（默认范围 20 至 1000 毫秒）。默认也比较首尾，变化比例超过 75% 时提示复核。指定锚点后会报告缺失或相对首次出现位置的偏移。这些提示不会修改画布。
-- `preview_animation` 返回循环 GIF、原始帧时长和编码后的时长，可选写到新的 .gif 文件。按累计时间取整到 10 毫秒，每帧至少 10 毫秒。透明度低于 128 的像素透明，其余像素不透明。单帧超过 255 种可见颜色时量化为 216 色，并返回 `quantized=true`。
+- `batch_operations` runs 1–64 steps on a single canvas. See the 25 allowed operations in [tools.json](tools.json). The server validates the steps first and runs them in one transaction. A failure rolls back the batch. Live editing supports a single undo or redo for the whole batch. Batch mode saves once on success. Steps cannot override the target sprite, backend, or save behavior, or copy from a different document. Run scripts and exports separately.
+- `manage_anchors` identifies each point by name and frame number. `set` merges the supplied points. `delete` requires a name and a list of frames. Coordinates are in canvas pixels. Native `.aseprite` and `.ase` files store the points. The server updates frame numbers when it adds, deletes, or moves frames. Check anchors after manually rearranging the timeline or transforming the canvas.
+- `analyze_sprite` reports visible bounds, alpha-weighted centroid, coverage, perimeter, and frequent colors for the active or specified frame. It checks four neighbors for perimeter and eight for isolated pixels. Color counts and comparisons ignore fully transparent pixels.
+- `compare_frames` returns a PNG difference mask and statistics. Green marks added pixels, red marks removed pixels, and gold marks changes in color or opacity. The change ratio divides changed pixels by the number of positions visible in either frame.
+- `validate_animation` flags empty or consecutive duplicate frames, isolated pixels, cels extending outside the canvas, and unusual durations (default range 20–1,000 ms). By default it also compares the last frame with the first and flags changes above 75%. Provide an anchor name to check for missing points or drift from the first recorded position. These checks leave the canvas unchanged.
+- `preview_animation` returns a looping GIF with the original and encoded frame durations. It can also write a new `.gif` file. The encoder rounds cumulative playback time to 10 ms, with a minimum of 10 ms per frame. Alpha below 128 becomes transparent, and other pixels become opaque. Frames with more than 255 visible colors use a 216-color palette and set `quantized=true`.
 
-检查和预览默认使用全部帧，也可任选 `frames`（按给定顺序）或 `tag`（按标签方向播放一个周期）。合成画面使用 Aseprite 的可见图层。最多处理 512 个播放帧，合成图集含空位最多 8 兆像素，放大后总量最多 16 兆像素。
+`validate_animation` and `preview_animation` use all frames by default. Pass `frames` for an explicit order or `tag` for one playback cycle in the tag's direction. Aseprite composites visible layers. Limits are 512 playback frames, 8 megapixels for the sheet including empty cells, and 16 megapixels after scaling.
 
-## 0.3.0 新增的工具
+## Animation editing and snapshots (0.3.0)
 
-以下示例独立运行。先制作两个关键帧并保存快照，再补间、镜像、换色和预览。所有写入使用新文件名，请在空目录里试用。
+This example starts a separate `walk.aseprite` file. Save two keyframes as a snapshot, then tween, mirror, recolor, and preview the animation. Use a fresh directory so all output names are available.
 
 ```jsonl
 {"name":"new_sprite","arguments":{"backend":"batch","file":"walk.aseprite","width":16,"height":16,"frames":3,"layerName":"ink"}}
@@ -90,20 +108,20 @@ MCP 客户端以 stdio 启动 `target/release/aseprite-mcp-rs`，无需参数。
 {"name":"snapshot","arguments":{"backend":"batch","action":"restore","file":"keys.aseprite","out":"recovered.aseprite"}}
 ```
 
-- `tween_frames` 在已有时间轴上填入两个关键帧之间的空画格。按两端可见区域中心和图层单元透明度插值，使用首帧图案，`degrees` 指定总旋转角度。保留两端关键帧，不推断肢体形变。中间已有画格时须明确传 `overwrite=true`。
-- `mirror_animation` 默认原地水平翻转全部图层，可用 `axis="vertical"` 垂直翻转。传入 `tag` 和 `newTag` 会在末尾追加副本，保留原标签范围，复制帧时长、标签方向及挂点。挂点按像素坐标镜像。
-- `transform_selection` 在实时模式使用当前选区，也可给出画布内的 `rect`。围绕中心缩放、沿 X 轴倾斜、顺时针旋转，再按 `dx` 和 `dy` 平移。使用最近邻采样，超出画布的部分会裁掉。
-- `palette_remap` 一次应用所有颜色映射，可交换两种颜色。默认处理全部图层。RGB 和灰度图使用十六进制颜色，索引图使用色板索引。完全透明的像素不能作为换色来源。
-- `generate_outline` 在单个图层做内描边或外描边，支持 1–8 像素宽、四邻域或八邻域和 `sourceColor` 限色。外描边只写入透明位置。
-- `extract_palette` 从参考图的合成帧按频率提取最多 256 个可见颜色，默认 16 个。返回的 `colors` 可直接传给 `set_palette`。
-- `compose_preview` 把最多 32 个角色按从后到前的顺序叠放到同一张 PNG，可指定每个角色的帧号、左上角位置和透明度。支持实时画布编号与文件路径混用。
-- `snapshot` 保存原生 .aseprite 或 .ase 副本，包括未落盘的实时编辑。比较项包括合成帧、时长、画布尺寸、标签、锚点及事件，隐藏图层内部的变化可能不会体现在合成帧里。恢复要求给出新的 `out` 路径，逐字节还原文件，保留现有画布、原文件和快照。可用 `open_sprite` 打开恢复后的文件。
+- `tween_frames` fills empty cels between two keyframes on the existing timeline. It uses the first keyframe's artwork, interpolates the center of the visible bounds and cel opacity, and applies the total rotation in `degrees`. The keyframes stay intact. The tool does not infer limb deformation. To replace existing intermediate cels, pass `overwrite=true`.
+- `mirror_animation` flips all layers horizontally in place by default. Use `axis="vertical"` for a vertical flip. Pass `tag` and `newTag` to append a mirrored copy while keeping the original tag range. The copy retains frame durations and tag direction, and mirrors anchors in pixel coordinates.
+- `transform_selection` uses the current live selection or a `rect` inside the canvas. It scales around the center, shears along X, rotates clockwise, then translates by `dx` and `dy`. It samples the nearest pixel and clips the result to the canvas.
+- `palette_remap` applies all mappings at once, so two colors can swap. It targets all layers by default. Use hex colors for RGB and grayscale sprites, or palette indices for indexed sprites. Fully transparent pixels cannot serve as source colors.
+- `generate_outline` draws an inner or outer outline on one layer. Choose a width of 1–8 pixels, four or eight neighbors, and optionally a `sourceColor`. Outer outlines fill only transparent pixels.
+- `extract_palette` ranks colors by frequency in a composited reference frame. It returns 16 colors by default and up to 256. Pass the returned `colors` directly to `set_palette`.
+- `compose_preview` places up to 32 sprites in a single PNG, back to front. Set each sprite's frame, top-left position, and opacity. Live sprite IDs and file paths can appear in the same request.
+- `snapshot` saves a native `.aseprite` or `.ase` copy, including unsaved live edits. Comparisons cover composited frames, durations, canvas size, tags, anchors, and events. Changes inside hidden layers may be invisible to the comparison. Restore to a new `out` path to get a byte-for-byte copy while keeping the open canvas, original file, and snapshot intact. Open the restored copy with `open_sprite`.
 
-补间、镜像、选区变换、换色、描边都可以在 `batch_operations` 中使用。镜像、换色、描边可用 `frames` 或 `tag` 限定范围，默认全部帧。单次最多选 512 帧，像素处理预算为 8 兆像素，宽描边还受邻域计算量限制。请选用可编辑的普通图层。如果修改会波及范围之外的关联帧，先用 `link_cels` 解除关联。
+You can use tweening, mirroring, selection transforms, recoloring, and outlines in `batch_operations`. Mirroring, recoloring, and outlines default to all frames. Use `frames` or `tag` to narrow the range. Each call allows up to 512 frames and an 8-megapixel processing budget. Wide outlines also have a limit on neighbor checks. Use editable image layers. If an edit would affect linked cels outside the range, unlink them first with `link_cels`.
 
-## 0.4.0 动画事件与 Unreal 图集
+## Animation events and Unreal Engine export (0.4.0)
 
-下列调用接着上面的 `walk.aseprite` 示例执行。
+Continue with `walk.aseprite`. The last call removes the footstep events from the source after export. The exported sheet keeps both events.
 
 ```jsonl
 {"name":"animation_events","arguments":{"backend":"batch","sprite":"walk.aseprite","action":"set","name":"footstep","events":[{"frame":1,"payload":"left"},{"frame":3,"payload":"right"}]}}
@@ -114,22 +132,47 @@ MCP 客户端以 stdio 启动 `target/release/aseprite-mcp-rs`，无需参数。
 
 ### animation_events
 
-事件在进入指定帧时触发，由游戏代码消费。名称和源帧号共同确定一条事件，同一帧可有多个不同名称。可选的 `payload` 是字符串。重复设置会替换该条记录，包括其参数。删除时必须指定名称及全部目标帧号，任一记录缺失时整次删除失败。事件保存在 .aseprite 或 .ase 中，也支持未保存的实时画布。
+Game code can read events when playback enters a frame. An event is identified by its name and source frame number. Different names can share a frame. Setting the same event again replaces the record, including its optional string `payload`. Deletion requires a name and all target frame numbers. If any record is missing, the entire deletion fails. Events work with unsaved live documents and persist in `.aseprite` and `.ase` files.
 
-可以加入 `batch_operations`，实时编辑支持撤销和重做。通过本服务插帧、复制、删除或移动帧时，事件和锚点一起更新。镜像到新标签会复制事件，参数文本保持原样。手工重排时间轴后请检查帧号。快照比较结果中的 `eventsChanged` 表示事件是否改变。
+This tool works in `batch_operations` and supports live undo and redo. The server updates events and anchors together when inserting, copying, deleting, or moving frames. Mirroring into a new tag copies events with their payloads unchanged. Check frame numbers after manual timeline edits. Snapshot comparisons report event changes in `eventsChanged`.
 
 ### export_unreal
 
-同目录生成 PNG 和同名的 `.paper2dsprites`（UTF-8 JSON）。两个目标都必须是新文件，父目录需已存在。每格保留完整画布，按源帧顺序从左到右、从上到下排列，无裁边和间隔。默认每行 8 格，不满 8 帧时默认一行。可用 `columns` 调整列数，或指定一个 `tag` 单独导出。最多 512 帧、含空位 8 兆像素。
+The tool writes a PNG and a matching `.paper2dsprites` descriptor (UTF-8 JSON) in the same directory. The directory must exist and both filenames must be unused. Each cell holds the full canvas. Frames follow source order, left to right and then top to bottom, without trimming or padding. The default is eight columns or one row for fewer than eight frames. Override `columns` or export a single `tag`. Limits are 512 frames and 8 megapixels including empty cells.
 
-- **Paper2D** 直接导入描述文件，同目录 PNG 供导入器读取。每格生成一个精灵。默认枢轴为画布中心。可传相对左上角的像素坐标 `pivot`，或传 `pivotAnchor` 使用每一帧的同名锚点，两者互斥。锚点缺失或枢轴超出画布时取消导出。JSON 的 `pivot` 为归一化坐标。
-- **自定义材质** 可直接读取 PNG。例如，角色行走图集有 8 列 × 9 行，每格 48 × 48 像素，足底位于 (24, 38)，可将该点用作枢轴。导出时显式传入固定枢轴或已有的足底锚点。
-- **动画数据** 由项目读取。每个 `frames[i]` 包含从 0 开始的 `cell`、从 1 开始的 `sourceFrame`、图集矩形、源顺序的起始时间 `startMs`、时长 `durationMs`、像素坐标 `anchors` 和事件数组 `events`。每个 `clips` 项保留标签方向和重复次数，`cells` 给出一个周期的格子顺序，`startMs` 给出对应的周期内时间。比如进入第 j 个播放位置时读取 `frames[clip.cells[j]].events`。往返播放经过同一帧时再次触发事件。无标签时生成一个顺序播放的 default 片段。原稿标签可重叠，导出时保留其实际范围。
+- **Paper2D** — Import the descriptor in Unreal Editor. Keep the PNG beside it. Paper2D creates one sprite per cell. The pivot defaults to the canvas center. Choose either `pivot` in pixels from the top left or `pivotAnchor` to use a named anchor on each frame. A missing anchor or out-of-bounds pivot cancels the export. The descriptor stores normalized `pivot` coordinates.
+- **Custom materials** — Read the PNG directly. For example, an 8 × 9 walk sheet with 48 × 48 pixel cells might place the feet at `(24, 38)`. Pass that point as a fixed pivot or use an existing foot anchor.
+- **Animation data** — Each `frames[i]` entry includes a zero-based `cell`, a one-based `sourceFrame`, the sheet rectangle, source-order `startMs`, `durationMs`, pixel-space `anchors`, and `events`. Each `clips` entry preserves the tag direction and repeat count. Its `cells` and `startMs` arrays describe the playback order and timing of one cycle. At playback position `j`, read `frames[clip.cells[j]].events`. Ping-pong playback triggers an event again when it revisits a frame. Untagged sprites get one forward `default` clip. Overlapping tags retain their original ranges.
 
-Paper2D 默认导入器不会为扩展数据创建 Flipbook、Anim Notify 或游戏逻辑。UE 可能提示不熟悉导出程序名称 `aseprite-mcp-rs`。使用编辑器导入，纯命令行模式可能缺少 Paper2D 调用的 Slate 界面组件。
+The default Paper2D importer leaves Flipbook creation, Anim Notifies, and game logic to your project. Unreal Engine may warn that it does not recognize the exporter name `aseprite-mcp-rs`. Use the editor for imports because command-line mode may lack the Slate UI components Paper2D uses.
 
-## 来源和许可
+## Tests
 
-Rust 服务使用 MCP Rust SDK（rmcp）、jsonschema、Tokio、tokio-tungstenite、image 和 gif。版本见 Cargo.toml 和 Cargo.lock。
+Run these checks from the repository root. The final command requires an installed copy of Aseprite.
 
-工具定义由 [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp) 的工具清单转换，沿用其 Lua 运行时、桥接扩展、命令和偏好数据，修正了多边形选择行为。原 MIT 声明见 [LICENSE](LICENSE)。内嵌的 [Aseprite API 文档](https://github.com/aseprite/api) 保留[独立许可](data/api/LICENSE.txt)。本项目不含 Aseprite 应用程序。
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
+```
+
+On macOS arm64 with Aseprite 1.3.18.7, the test suite covered at least one use of each of the 89 tools. It exercised 79 tools in batch, setup, or reference queries and 36 in live sessions, with 26 in both groups. Coverage is representative. The suite checks clipboard status and automatic dialog timeout, and does not exhaust every option or file format.
+
+The end-to-end tests use the Python 3 standard library to communicate with the release binary over MCP. Batch tests use temporary files and a separate extension directory. For live tests, open a dedicated Aseprite window with the matching extension and close all documents. Leave the window untouched during the test. The script creates and closes test canvases, exercises undo, redo, selection moves, linked cels, events, and previews, then reconnects several times to read an unsaved pixel. It leaves the editor open with no documents.
+
+```sh
+python3 tests/acceptance.py
+python3 tests/acceptance.py --live
+python3 tests/acceptance.py --live --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
+```
+
+If Aseprite is closed, add `--launch` to a live test to exercise startup. Use a dedicated idle session for mcp-lazy tests. If the port is busy, identify the owning session before proceeding.
+
+In an isolated test, Codex CLI 0.180.0-alpha.5.1 sent all 89 tool definitions to a local mock model. mcp-lazy 0.7.3 adds one lifecycle tool. Polygon selections follow a continuous lasso path. Color replacement parses color arguments separately from frame ranges. On reconnect, the bridge removes event listeners only from documents that are still open.
+
+## Credits and licenses
+
+The Rust server uses the MCP Rust SDK (rmcp), jsonschema, Tokio, tokio-tungstenite, image, and gif. See [Cargo.toml](Cargo.toml) and [Cargo.lock](Cargo.lock) for versions.
+
+The tool definitions were adapted from [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp). This project reuses its Lua runtime, bridge extension, command data, and preference data, with a fix for polygon selections. See the original [MIT license](LICENSE). The embedded [Aseprite API documentation](https://github.com/aseprite/api) retains its [own license](data/api/LICENSE.txt). Aseprite is distributed separately.
