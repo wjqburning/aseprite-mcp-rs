@@ -265,7 +265,11 @@ impl Editor {
             a = json!({"sprite":sprite,"file":info["filename"]});
         }
         let handler = if closing { "save_sprite" } else { name };
-        let writes = writes::Writes::begin(handler, &mut a, mode == "live", read_only)?;
+        let mut writes = writes::Writes::begin(handler, &mut a, mode == "live", read_only)?;
+        if mode == "live" && (writes.has_outputs() || a["filename"].is_string()) {
+            let tabs = self.invoke("list_sprites", mode, &json!({}), true).await?;
+            writes.protect_open(handler, &a, &tabs["result"])?;
+        }
         let mut saved = writes.verify(handler, self.invoke(handler, mode, &a, read_only).await?)?;
         if let Some(token) = saved.as_object_mut().and_then(|o| o.remove("pendingSave")) {
             // Only acknowledge the live save after publication. Never save back

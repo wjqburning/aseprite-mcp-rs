@@ -3,7 +3,7 @@
 -- runner.lua) or inside the GUI through the bridge extension. Rust resolves
 -- grouped tools to individual operations before calling a Lua handler.
 
-local MCP = { version = "0.7.3", mode = "batch", handlers = {} }
+local MCP = { version = "0.7.4", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)
@@ -170,7 +170,8 @@ function json.decode(s)
       local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", pos)
       if not num or num == "" then err("unexpected character '" .. c .. "'") end
       pos = pos + #num
-      return math.tointeger(tonumber(num)) or tonumber(num)
+      -- Aseprite can truncate fractions in math.tointeger (including palette indices).
+      return tonumber(num)
     end
   end
   local ok, res = pcall(value)
@@ -276,13 +277,30 @@ local NAMED = {
   gray = { 128, 128, 128, 255 }, grey = { 128, 128, 128, 255 }, orange = { 255, 165, 0, 255 },
 }
 
+local function palette_index(spr, index)
+  if type(index) ~= "number" or index % 1 ~= 0 or index < 0 or index >= math.min(256, #spr.palettes[1]) then
+    fail("Expected a valid palette index")
+  end
+  return index
+end
+
+local function transparent_index(spr, background)
+  if not background and spr.colorMode == ColorMode.INDEXED then return spr.transparentColor end
+end
+
+local function index_color(i)
+  local spr = app.sprite
+  if spr and spr.colorMode == ColorMode.INDEXED then palette_index(spr,i) end
+  return Color{index=i}
+end
+
 -- Accepts "#rgb", "#rgba", "#rrggbb", "#rrggbbaa", a named color, a palette
 -- index (number), {index=n}, {r,g,b,a}, {h,s,v,a}, {h,s,l,a} or {gray,a}.
 function MCP.color(v)
   if v == nil or v == json.null then return nil end
   local t = type(v)
   if t == "userdata" then return v end
-  if t == "number" then return Color{ index = math.tointeger(v) or math.floor(v) } end
+  if t == "number" then return index_color(v) end
   if t == "string" then
     local named = NAMED[v:lower()]
     if named then return Color{ r = named[1], g = named[2], b = named[3], a = named[4] } end
@@ -295,7 +313,7 @@ function MCP.color(v)
   end
   if t == "table" then
     local a = v.a or v.alpha or 255
-    if v.index ~= nil then return Color{ index = v.index } end
+    if v.index ~= nil then return index_color(v.index) end
     if v.gray ~= nil then return Color{ gray = v.gray, alpha = a } end
     if v.h ~= nil or v.hue ~= nil then
       local hue = v.h or v.hue
@@ -317,18 +335,15 @@ end
 local pc = app.pixelColor
 
 -- Converts a color spec into a raw pixel value for the given image.
-function MCP.pixel(img, v)
+function MCP.pixel(img, v, spr)
   local cm = img.colorMode
-  if cm == ColorMode.TILEMAP then
-    if type(v) ~= "number" then fail("Tilemap pixels are tile indices (numbers)") end
-    return v
-  end
+  if cm == ColorMode.TILEMAP then fail("Use edit_tiles to change tile indices") end
   if cm == ColorMode.INDEXED then
-    if type(v) == "number" then return v end
-    if type(v) == "table" and v.index ~= nil then return v.index end
+    spr = spr or app.sprite
+    if type(v) == "number" then return palette_index(spr, v) end
+    if type(v) == "table" and v.index ~= nil then return palette_index(spr, v.index) end
     local c = MCP.color(v)
-    if c.alpha == 0 then return img.spec.transparentColor end
-    return c.index
+    return palette_index(spr, c.alpha == 0 and spr.transparentColor or c.index)
   end
   local c = MCP.color(v)
   if cm == ColorMode.GRAY then return c.grayPixel end
@@ -381,18 +396,27 @@ local function resolve_sprite(ref)
     fail("No open sprite with id %d", ref)
   end
   local want = norm_path(ref)
-  for _, s in ipairs(app.sprites) do
-    if norm_path(s.filename) == want then app.sprite = s; return s end
+  local function find_open(byTitle)
+    local found
+    for _, s in ipairs(app.sprites) do
+      if (byTitle and app.fs.fileName(s.filename) == ref) or (not byTitle and norm_path(s.filename) == want) then
+        if found then fail("Ambiguous sprite '%s', use a sprite ID",ref) end
+        found = s
+      end
+    end
+    if found then app.sprite = found end
+    return found
   end
+  local opened = find_open(false)
+  if opened then return opened end
   if app.fs.isFile(ref) then
     local s = app.open(ref)
     if not s then fail("Aseprite could not open '%s'", ref) end
     app.sprite = s
     return s
   end
-  for _, s in ipairs(app.sprites) do
-    if app.fs.fileName(s.filename) == ref then app.sprite = s; return s end
-  end
+  opened = find_open(true)
+  if opened then return opened end
   fail("Sprite '%s' is not open and no such file exists", ref)
 end
 
@@ -627,12 +651,29 @@ function MCP.cel_info(c)
 end
 
 -- Builds an image from {file=...} or {rows=..., legend=...} (RGB).
-function MCP.image_from_spec(spec)
+-- Image{fromFile} only carries indices. Render indexed files in their
+-- source document so background and transparency use the source palette.
+local function load_image(file, target, background)
+  local img = Image{ fromFile = file }
+  if not img then fail("Could not load image '%s'", file) end
+  if img.colorMode ~= ColorMode.INDEXED then return img end
+  local previous = app.sprite
+  local source = Sprite{fromFile=file, oneFrame=true}
+  if not source then fail("Could not load indexed image '%s'",file) end
+  local ok, rendered = pcall(MCP.render, source, 1)
+  source:close()
+  if previous then app.sprite = previous end
+  if not ok then error(rendered,0) end
+  if target and target.colorMode == ColorMode.INDEXED then
+    return MCP.convert_image(rendered, nil, false, target, background)
+  end
+  return rendered
+end
+
+function MCP.image_from_spec(spec, target)
   if type(spec) == "string" then spec = { file = spec } end
   if spec.file then
-    local img = Image{ fromFile = spec.file }
-    if not img then fail("Could not load image '%s'", spec.file) end
-    return img
+    return load_image(spec.file, target)
   end
   if not spec.rows then fail("Image spec needs 'file' or 'rows'+'legend'") end
   local w = 0
@@ -656,7 +697,7 @@ function MCP.brush(b, spr)
   if b == nil then return nil end
   local t = {}
   if b.image ~= nil then
-    local img = MCP.image_from_spec(b.image)
+    local img = MCP.image_from_spec(b.image, spr)
     t.image = spr and MCP.to_sprite_mode(spr, img) or img
     t.type = BrushType.IMAGE
   else
@@ -774,15 +815,12 @@ local function writable(layer)
   return layer
 end
 
--- Returns the cel at layer/frame, creating an empty one if needed.
-function MCP.editable_cel(spr, layer, frame)
-  if layer.isGroup then fail("Layer '%s' is a group; pick an image layer", layer.name) end
+local function check_tree(layer)
   writable(layer)
-  local cel = layer:cel(frame)
-  if not cel then
-    cel = spr:newCel(layer, frame, new_image(spr, spr.width, spr.height, layer.isTilemap and ColorMode.TILEMAP or nil), Point(0, 0))
+  if layer.isGroup then
+    for _, child in ipairs(layer.layers) do check_tree(child) end
   end
-  return cel
+  return layer
 end
 
 -- Returns a copy of the cel image grown to cover `rect` (canvas coords) and its new origin.
@@ -802,7 +840,10 @@ end
 function MCP.to_sprite_mode(spr, src)
   if src.colorMode == spr.colorMode then return src end
   local tmp = Sprite(src.width, src.height, src.colorMode == ColorMode.INDEXED and ColorMode.INDEXED or ColorMode.RGB)
-  if src.colorMode == ColorMode.INDEXED or spr.colorMode == ColorMode.INDEXED then tmp:setPalette(spr.palettes[1]) end
+  if src.colorMode == ColorMode.INDEXED or spr.colorMode == ColorMode.INDEXED then
+    tmp:setPalette(spr.palettes[1])
+    tmp.transparentColor = spr.transparentColor
+  end
   tmp.cels[1].image = src
   app.sprite = tmp
   app.command.ChangePixelFormat{ ui = false, format = color_mode_name(spr.colorMode) }
@@ -810,6 +851,20 @@ function MCP.to_sprite_mode(spr, src)
   tmp:close()
   app.sprite = spr
   return out
+end
+
+-- A new cel only enters the document once all pixel writes have succeeded.
+local function commit_image(spr, layer, frame, img, pos)
+  local cel = layer:cel(frame)
+  app.transaction("MCP edit", function()
+    if cel then
+      cel.image = img
+      cel.position = pos
+    else
+      cel = spr:newCel(layer, frame, img, pos)
+    end
+  end)
+  return cel
 end
 
 -- Puts `src` on layer/frame at canvas position `pos`.
@@ -826,8 +881,7 @@ function MCP.place_image(spr, layer, frame, src, pos, opts)
     if spr.colorMode == ColorMode.INDEXED and opts.opacity and opts.opacity < 255 then
       -- Indexed pixels carry no independent alpha channel.
       app.transaction("MCP place indexed image", function()
-        if cel then MCP.commit_cel(cel,src,pos)
-        else cel = spr:newCel(layer,frame,src,pos) end
+        cel = commit_image(spr,layer,frame,src,pos)
         cel.opacity = math.floor(cel.opacity * opts.opacity / 255 + 0.5)
       end)
       return cel
@@ -838,22 +892,22 @@ function MCP.place_image(spr, layer, frame, src, pos, opts)
       img:drawImage(src, Point(0,0), opts.opacity, BlendMode.NORMAL)
       src = img
     end
-    if not cel then return spr:newCel(layer, frame, src, pos) end
-    MCP.commit_cel(cel, src, pos)
-    return cel
+    return commit_image(spr,layer,frame,src,pos)
   end
   local img, origin = MCP.grow_image(spr, cel, Rectangle(pos.x, pos.y, src.width, src.height))
   img:drawImage(src, Point(pos.x - origin.x, pos.y - origin.y), opts.opacity or 255,
                 mode == "copy" and BlendMode.SRC or (blend_mode(opts.blendMode) or BlendMode.NORMAL))
-  MCP.commit_cel(cel, img, origin)
-  return cel
+  return commit_image(spr,layer,frame,img,origin)
 end
 
 -- Linear gradient from p1 (color c1) to p2 (color c2) over the selection, or the whole canvas.
 function MCP.linear_gradient(spr, layer, frame, p1, p2, c1, c2, opacity)
-  local cel = MCP.editable_cel(spr, layer, frame)
+  if layer.isGroup or layer.isTilemap then fail("Choose an image layer") end
+  local cel = writable(layer):cel(frame)
   local region = spr.selection.isEmpty and spr.bounds or spr.selection.bounds:intersect(spr.bounds)
-  local img, origin = MCP.grow_image(spr, cel, region)
+  local img, origin
+  if cel then img, origin = MCP.grow_image(spr, cel, region)
+  else img, origin = new_image(spr,spr.width,spr.height), Point(0,0); img:clear() end
   local dx, dy = p2.x - p1.x, p2.y - p1.y
   local len2 = dx * dx + dy * dy
   local useSel = not spr.selection.isEmpty
@@ -870,20 +924,12 @@ function MCP.linear_gradient(spr, layer, frame, p1, p2, c1, c2, opacity)
           over:drawPixel(0, 0, c.rgbaPixel)
           img:drawImage(over, Point(ix, iy), opacity, BlendMode.NORMAL)
         else
-          img:drawPixel(ix, iy, MCP.pixel(img, c))
+          img:drawPixel(ix, iy, MCP.pixel(img, c, spr))
         end
       end
     end
   end
-  MCP.commit_cel(cel, img, origin)
-end
-
--- Commits a new image + position to a cel as one undo step.
-function MCP.commit_cel(cel, img, pos)
-  app.transaction("MCP edit", function()
-    cel.image = img
-    if pos then cel.position = pos end
-  end)
+  commit_image(spr,layer,frame,img,origin)
 end
 
 local function is_ancestor(group, layer)
@@ -1246,7 +1292,7 @@ handler("new_sprite", false, function(a)
     local layer = spr.layers[1]
     local cel = layer:cel(1)
     local img = cel.image:clone()
-    img:clear(MCP.pixel(img, a.background))
+    img:clear(MCP.pixel(img, a.background, spr))
     cel.image = img
     if a.backgroundLayer then app.command.BackgroundFromLayer() end
   end
@@ -1267,6 +1313,9 @@ handler("open_sprite", false, function(a)
   if type(a.file) ~= "string" then fail("'file' is required") end
   local spr
   if a.oneFrame then
+    for _, open in ipairs(app.sprites) do
+      if norm_path(open.filename) == norm_path(a.file) then fail("File belongs to an open sprite") end
+    end
     spr = Sprite{ fromFile = a.file, oneFrame = true }
   else
     spr = MCP.sprite(a.file)
@@ -1308,7 +1357,7 @@ handler("set_sprite_properties", true, function(a)
     if a.filename ~= nil then spr.filename = a.filename end
     if a.data ~= nil then spr.data = a.data end
     if a.color ~= nil then spr.color = MCP.color(a.color) end
-    if a.transparentColor ~= nil then spr.transparentColor = a.transparentColor end
+    if a.transparentColor ~= nil then spr.transparentColor = palette_index(spr, a.transparentColor) end
     if a.pixelRatio ~= nil then spr.pixelRatio = Size(a.pixelRatio.width, a.pixelRatio.height) end
     if a.gridBounds ~= nil then spr.gridBounds = rect_in(a.gridBounds) end
     if a.properties ~= nil then
@@ -1433,7 +1482,7 @@ local function apply_layer_props(spr, l, a)
     else
       local p = MCP.layer(spr, a.parent)
       if not p.isGroup then fail("Parent '%s' is not a group", a.parent) end
-      l.parent = p
+      l.parent = writable(p)
     end
   end
   if a.stackIndex ~= nil then l.stackIndex = a.stackIndex end
@@ -1446,7 +1495,7 @@ handler("add_layer", true, function(a)
   if a.image ~= nil and (kind == "group" or kind == "tilemap") then
     fail("'image' only applies to image and reference layers")
   end
-  local src = a.image and MCP.image_from_spec(a.image)
+  local src = a.image and MCP.image_from_spec(a.image, kind ~= "reference" and spr or nil)
   local frame = src and MCP.frame(spr, a.frame or 1)
   local l
   app.transaction("MCP add layer", function()
@@ -1502,7 +1551,7 @@ end)
 
 handler("delete_layer", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local l = writable(MCP.layer(spr, a.layer))
+  local l = check_tree(MCP.layer(spr, a.layer))
   local name = MCP.layer_path(l)
   spr:deleteLayer(l)
   return { deleted = name, layers = #walk_layers(spr, {}) }
@@ -1521,12 +1570,6 @@ end)
 handler("merge_layers", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local mode = a.mode or "down"
-  local function check_tree(layer)
-    writable(layer)
-    if layer.isGroup then
-      for _, child in ipairs(layer.layers) do check_tree(child) end
-    end
-  end
   if mode == "down" then
     local l = MCP.layer(spr, a.layer)
     if l.stackIndex <= 1 then fail("No layer below '%s'",l.name) end
@@ -1847,19 +1890,17 @@ end)
 
 -- Palette indices belong to a document. Map the used colors, keeping
 -- transparency distinct even when an opaque entry has the same RGBA.
-local function copied_image(c, target)
-  local src, dst = c.layer.sprite, target.sprite
-  local img = c.image
-  if src == dst and c.layer.isBackground == target.isBackground then return img:clone() end
+function MCP.convert_image(img, src, srcBackground, dst, dstBackground)
   if img.colorMode == dst.colorMode and img.colorMode ~= ColorMode.INDEXED then return img:clone() end
-  if img.colorMode == ColorMode.TILEMAP or target.isTilemap then fail("Cannot remap tilemap cels") end
+  local sourceMask = src and transparent_index(src,srcBackground)
+  local targetMask = transparent_index(dst,dstBackground)
   local out = new_image(dst,img.width,img.height)
   local indexed = dst.colorMode == ColorMode.INDEXED
   local indices = {}
   if indexed then
     local pal = dst.palettes[1]
     for i=0,#pal-1 do
-      if target.isBackground or i ~= dst.transparentColor then
+      if i ~= targetMask then
         local key = pal:getColor(i).rgbaPixel
         if not indices[key] then indices[key] = i end
       end
@@ -1868,7 +1909,7 @@ local function copied_image(c, target)
   local function convert(px)
     local color
     if img.colorMode == ColorMode.INDEXED then
-      if not c.layer.isBackground and px == src.transparentColor then
+      if px == sourceMask then
         color = Color{r=0,g=0,b=0,a=0}
       else
         color = src.palettes[1]:getColor(px)
@@ -1879,7 +1920,7 @@ local function copied_image(c, target)
       color = Color{r=pc.rgbaR(px),g=pc.rgbaG(px),b=pc.rgbaB(px),a=pc.rgbaA(px)}
     end
     if not indexed then return dst.colorMode == ColorMode.GRAY and color.grayPixel or color.rgbaPixel end
-    if color.alpha == 0 and not target.isBackground then return dst.transparentColor end
+    if color.alpha == 0 and targetMask ~= nil then return targetMask end
     return indices[color.rgbaPixel] or fail("Destination palette lacks %s",MCP.color_out(color))
   end
   local cache = {}
@@ -1906,7 +1947,15 @@ handler("copy_cel", true, function(a)
   local dl = (a.toLayer ~= nil or srcSpr ~= spr) and MCP.layer(spr, a.toLayer) or sl
   writable(dl)
   local df = (a.toFrame ~= nil or srcSpr ~= spr) and MCP.frame(spr, a.toFrame) or sf
-  local img = copied_image(c,dl)
+  if sl == dl and sf.frameNumber == df.frameNumber then fail("Source and destination are the same cel") end
+  local img
+  if srcSpr == spr and sl.isBackground == dl.isBackground and sl.isTilemap == dl.isTilemap then
+    img = c.image:clone()
+  elseif sl.isTilemap or dl.isTilemap then
+    fail("Cannot remap tilemap cels")
+  else
+    img = MCP.convert_image(c.image,srcSpr,sl.isBackground,spr,dl.isBackground)
+  end
   local pos = c.position
   if a.x ~= nil or a.y ~= nil then pos = Point(a.x or pos.x, a.y or pos.y) end
   local nc, opacity = nil, c.opacity
@@ -1959,7 +2008,7 @@ handler("draw_pixels", true, function(a)
   local list = collect_pixels(a)
   if #list == 0 then fail("Nothing to draw: pass 'pixels' or 'rows'+'legend'") end
   writable(layer)
-  if layer.isGroup then fail("Choose an image layer") end
+  if layer.isGroup or layer.isTilemap then fail("Choose an image layer, use edit_tiles for tilemaps") end
   local cel = layer:cel(frame)
   local minx, miny, maxx, maxy = math.huge, math.huge, -math.huge, -math.huge
   local canvas = spr.bounds
@@ -1978,7 +2027,7 @@ handler("draw_pixels", true, function(a)
   if cel then
     img, origin = MCP.grow_image(spr, cel, Rectangle(minx, miny, maxx - minx + 1, maxy - miny + 1))
   else
-    img = new_image(spr, spr.width, spr.height, layer.isTilemap and ColorMode.TILEMAP or nil)
+    img = new_image(spr, spr.width, spr.height)
     img:clear()
     origin = Point(0,0)
   end
@@ -1987,7 +2036,7 @@ handler("draw_pixels", true, function(a)
   for _, p in ipairs(kept) do
     local key = type(p[3]) == "table" and json.encode(p[3]) or p[3]
     local px = cache[key]
-    if px == nil then px = MCP.pixel(img, p[3]); cache[key] = px end
+    if px == nil then px = MCP.pixel(img, p[3], spr); cache[key] = px end
     local x, y = p[1] - origin.x, p[2] - origin.y
     if blend and img.colorMode == ColorMode.RGB then
       local one = Image(1, 1, ColorMode.RGB)
@@ -1997,10 +2046,41 @@ handler("draw_pixels", true, function(a)
       img:drawPixel(x, y, px)
     end
   end
-  if cel then MCP.commit_cel(cel, img, origin)
-  else cel = spr:newCel(layer, frame, img, origin) end
+  cel = commit_image(spr,layer,frame,img,origin)
   return { drawn = #kept, cel = MCP.cel_info(cel) }
 end)
+
+local function read_pixel(img, x, y, mask)
+  local px = img:getPixel(x,y)
+  if px == mask then return nil end
+  local value = MCP.pixel_out(img,px)
+  if type(value) == "string" and value:sub(-2) == "00" then return nil end
+  return value
+end
+
+local function legend_rows(width, height, read)
+  local symbols = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%&*+-=?@^~!<>/|"
+  local legend, lookup, rows, n = { ["."] = "transparent" }, {}, {}, 0
+  for y=0,height-1 do
+    local row = {}
+    for x=0,width-1 do
+      local v = read(x,y)
+      local sym = "."
+      if v ~= nil then
+        sym = lookup[v]
+        if not sym then
+          n = n + 1
+          if n > #symbols + 0x51FF then fail("Too many colors for a legend, reduce the region") end
+          sym = n <= #symbols and symbols:sub(n,n) or utf8.char(0x4E00 + n - #symbols - 1)
+          lookup[v], legend[sym] = sym, v
+        end
+      end
+      row[x+1] = sym
+    end
+    rows[y+1] = table.concat(row)
+  end
+  return json.array(rows),legend
+end
 
 handler("get_pixels", false, function(a)
   local spr = MCP.sprite(a.sprite)
@@ -2010,9 +2090,10 @@ handler("get_pixels", false, function(a)
   if r.width * r.height > maxArea then
     fail("Region %dx%d exceeds maxPixels=%d; pass a smaller rect or raise maxPixels", r.width, r.height, maxArea)
   end
-  local src, ox, oy
+  local src, ox, oy, background
   if a.layer ~= nil then
     local l = MCP.layer(spr, a.layer)
+    background = l.isBackground
     local c = l:cel(frame)
     if c and l.isTilemap then
       fail("Layer is a tilemap; use the tilemap tool to read tile indices")
@@ -2023,18 +2104,11 @@ handler("get_pixels", false, function(a)
     src, ox, oy = MCP.render(spr, frame.frameNumber), 0, 0
   end
   local format = a.format or "legend"
-  local transparent = src.colorMode == ColorMode.INDEXED and src.spec.transparentColor or nil
+  local transparent = transparent_index(spr,background)
   local function read(x, y)
     local ix, iy = x - ox, y - oy
     if ix < 0 or iy < 0 or ix >= src.width or iy >= src.height then return nil end
-    local px = src:getPixel(ix, iy)
-    if src.colorMode == ColorMode.INDEXED then
-      if px == transparent then return nil end
-      return px
-    end
-    local v = MCP.pixel_out(src, px)
-    if v:sub(-2) == "00" then return nil end
-    return v
+    return read_pixel(src,ix,iy,transparent)
   end
   local res = { rect = rect_out(r), colorMode = color_mode_name(src.colorMode) }
   if format == "hex" then
@@ -2046,30 +2120,7 @@ handler("get_pixels", false, function(a)
     end
     res.rows = json.array(rows)
   else
-    local symbols = ".abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%&*+-=?@^~!<>/|"
-    local legend, lookup, nextSym = { ["."] = "transparent" }, {}, 2
-    local rows = {}
-    for y = r.y, r.y + r.height - 1 do
-      local row = {}
-      for x = r.x, r.x + r.width - 1 do
-        local v = read(x, y)
-        if v == nil then row[#row + 1] = "."
-        else
-          local sym = lookup[v]
-          if not sym then
-            if nextSym > #symbols then fail("More than %d distinct colors; use format='hex'", #symbols - 1) end
-            sym = symbols:sub(nextSym, nextSym)
-            nextSym = nextSym + 1
-            lookup[v] = sym
-            legend[sym] = v
-          end
-          row[#row + 1] = sym
-        end
-      end
-      rows[#rows + 1] = table.concat(row)
-    end
-    res.rows = json.array(rows)
-    res.legend = legend
+    res.rows, res.legend = legend_rows(r.width,r.height,function(x,y) return read(r.x+x,r.y+y) end)
   end
   return res
 end)
@@ -2127,8 +2178,7 @@ handler("draw_image", true, function(a)
   local layer = MCP.layer(spr, a.layer)
   local frame = MCP.frame(spr, a.frame)
   if type(a.file) ~= "string" then fail("'file' (an image path) is required") end
-  local src = Image{ fromFile = a.file }
-  if not src then fail("Could not load image '%s'", a.file) end
+  local src = load_image(a.file,spr,layer.isBackground)
   if a.sourceRect then
     src = Image(src, rect_in(a.sourceRect))
   end
@@ -2158,7 +2208,7 @@ handler("clear", true, function(a)
       if cel then
         local img = cel.image:clone()
         local pos = cel.position
-        local fillPx = a.color ~= nil and MCP.pixel(img, a.color) or nil
+        local fillPx = a.color ~= nil and MCP.pixel(img, a.color, spr) or nil
         if r then
           local local_r = Rectangle(r.x - pos.x, r.y - pos.y, r.width, r.height)
           if fillPx then img:clear(local_r, fillPx) else img:clear(local_r) end
@@ -2207,8 +2257,8 @@ handler("replace_color", true, function(a)
         local cel = l:cel(fn)
         if cel then
           local img = cel.image:clone()
-          local from = MCP.pixel(img, a.from)
-          local to = MCP.pixel(img, a.to)
+          local from = MCP.pixel(img, a.from, spr)
+          local to = MCP.pixel(img, a.to, spr)
           local n = 0
           for it in img:pixels() do
             local px = it()
@@ -2333,8 +2383,7 @@ handler("select", function(a) return a.action ~= "get" and a.action ~= "save" en
     if a.file:lower():match("%.msk$") then
       app.command.LoadMask{ ui = false, filename = a.file }
     else
-      local img = Image{ fromFile = a.file }
-      if not img then fail("Could not load '%s'", a.file) end
+      local img = load_image(a.file)
       loaded = Selection()
       for y = 0, img.height - 1 do
         local runStart
@@ -2574,6 +2623,12 @@ handler("tileset", function(a) return a.action ~= "list" and a.action ~= "get_ti
     return MCP.tileset_info(ts, #spr.tilesets)
   end
   local ts = MCP.tileset(spr, a.tileset)
+  if act ~= "get_tile" then
+    for _, entry in ipairs(walk_layers(spr, {})) do
+      local layer = entry.layer
+      if layer.isTilemap and layer.tileset == ts then writable(layer) end
+    end
+  end
   if act == "update" then
     app.transaction("MCP tileset", function()
       if a.name ~= nil then ts.name = a.name end
@@ -2595,38 +2650,24 @@ handler("tileset", function(a) return a.action ~= "list" and a.action ~= "get_ti
     local tile = ts:tile(a.index)
     if not tile then fail("No tile %s", tostring(a.index)) end
     local img = tile.image
-    local symbols = ".abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-    local legend, lookup, nextSym, rows = { ["."] = "transparent" }, {}, 2, {}
-    for y = 0, img.height - 1 do
-      local row = {}
-      for x = 0, img.width - 1 do
-        local px = img:getPixel(x, y)
-        local v = MCP.pixel_out(img, px)
-        if (type(v) == "string" and v:sub(-2) == "00") or (img.colorMode == ColorMode.INDEXED and px == img.spec.transparentColor) then
-          row[#row + 1] = "."
-        else
-          local sym = lookup[v]
-          if not sym then
-            sym = symbols:sub(nextSym, nextSym); nextSym = nextSym + 1
-            lookup[v] = sym; legend[sym] = v
-          end
-          row[#row + 1] = sym
-        end
-      end
-      rows[#rows + 1] = table.concat(row)
-    end
-    return { index = a.index, rows = json.array(rows), legend = legend, data = nonempty(tile.data) }
+    local mask = transparent_index(spr,false)
+    local rows, legend = legend_rows(img.width,img.height,function(x,y)
+      return read_pixel(img,x,y,mask)
+    end)
+    return { index = a.index, rows = rows, legend = legend, data = nonempty(tile.data) }
   elseif act == "set_tile" then
     local tile = ts:tile(a.index)
     if not tile then fail("No tile %s", tostring(a.index)) end
     local img = tile.image:clone()
     if a.file then
-      local src = Image{ fromFile = a.file }
+      local src = MCP.to_sprite_mode(spr, load_image(a.file,spr))
       img:drawImage(src, Point(0, 0), 255, BlendMode.SRC)
     end
-    for _, p in ipairs(collect_pixels(a)) do img:drawPixel(p[1], p[2], MCP.pixel(img, p[3])) end
-    tile.image = img
-    if a.data ~= nil then tile.data = a.data end
+    for _, p in ipairs(collect_pixels(a)) do img:drawPixel(p[1], p[2], MCP.pixel(img, p[3], spr)) end
+    app.transaction("MCP edit tile",function()
+      tile.image = img
+      if a.data ~= nil then tile.data = a.data end
+    end)
     return { index = a.index }
   end
   fail("Unknown tileset action '%s'", act)
@@ -2654,29 +2695,34 @@ handler("tilemap", function(a) return a.action == "set" end, function(a)
   end
   writable(layer)
   local cel = layer:cel(frame)
-  if not cel then
-    local cols, rws = math.ceil(spr.width / tw), math.ceil(spr.height / th)
-    local img = Image(cols, rws, ColorMode.TILEMAP)
+  local img, origin
+  if cel then
+    img, origin = cel.image:clone(), cel.position
+  else
+    img = Image(math.ceil(spr.width / tw), math.ceil(spr.height / th), ColorMode.TILEMAP)
     img:clear(0)
-    cel = spr:newCel(layer, frame, img, Point(grid.origin.x, grid.origin.y))
+    origin = Point(grid.origin.x, grid.origin.y)
   end
-  local img = cel.image:clone()
-  local origin = cel.position
+  local changed, count = false, #layer.tileset
   local function put(col, row, tile)
+    if type(tile) ~= "number" or tile % 1 ~= 0 or tile < 0 or tile >= count then
+      fail("Tile index out of range (0..%d)",count-1)
+    end
     if col < 0 or row < 0 or col >= img.width or row >= img.height then
       fail("Tile cell (%d,%d) is outside the tilemap (%dx%d)", col, row, img.width, img.height)
     end
+    changed = true
     img:drawPixel(col, row, pc.tile(tile, 0))
   end
   for _, c in ipairs(a.cells or {}) do put(c.col or c[1], c.row or c[2], c.tile or c[3]) end
   if a.rows then
     for ry, row in ipairs(a.rows) do
       for rx, tile in ipairs(row) do
-        if tile ~= json.null and tile ~= nil and tile >= 0 then put((a.col or 0) + rx - 1, (a.row or 0) + ry - 1, tile) end
+        if tile ~= json.null and tile ~= nil and tile ~= -1 then put((a.col or 0) + rx - 1, (a.row or 0) + ry - 1, tile) end
       end
     end
   end
-  MCP.commit_cel(cel, img, origin)
+  if changed then commit_image(spr,layer,frame,img,origin) end
   return { columns = img.width, rows = img.height }
 end)
 
@@ -2796,8 +2842,7 @@ end
 
 local function pixel_value(spr, value)
   if spr.colorMode == ColorMode.INDEXED then
-    if type(value) ~= "number" or value >= #spr.palettes[1] then fail("Expected a valid palette index") end
-    return value
+    return palette_index(spr,value)
   end
   if type(value) ~= "string" then fail("Expected a hex color") end
   local c = MCP.color(value)
@@ -3636,13 +3681,18 @@ local function remap_indices(spr, map)
     end
     return copy, n
   end
+  -- Assigning an image changes the ID of every cel linked to it.
+  local unique = {}
+  for _, c in ipairs(spr.cels) do
+    if c.image.colorMode == ColorMode.INDEXED and not seen[c.image.id] then
+      seen[c.image.id] = true
+      unique[#unique+1] = c
+    end
+  end
   app.transaction("MCP remap palette", function()
-    for _, c in ipairs(spr.cels) do
-      if c.image.colorMode == ColorMode.INDEXED and not seen[c.image.id] then
-        seen[c.image.id] = true
-        local img, n = remap_image(c.image)
-        if n > 0 then c.image = img; changed = changed + n end
-      end
+    for _, c in ipairs(unique) do
+      local img, n = remap_image(c.image)
+      if n > 0 then c.image = img; changed = changed + n end
     end
     for _, ts in ipairs(spr.tilesets) do
       for i = 1, #ts - 1 do
@@ -3775,6 +3825,10 @@ handler("palette_edit", true, function(a)
     local steps = a.steps or 8
     if steps < 2 then fail("steps must be at least 2") end
     local at = a.at or n
+    if at < 0 or at > n then fail("Ramp start out of range (0..%d)",n) end
+    if spr.colorMode == ColorMode.INDEXED and steps > 256 - (a.insert and n or at) then
+      fail("Indexed palettes hold at most 256 colors")
+    end
     local hsv = a.space == "hsv"
     for k = 0, steps - 1 do
       local t = k / (steps - 1)

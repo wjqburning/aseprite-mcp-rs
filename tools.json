@@ -1664,7 +1664,7 @@
   {
     "name": "save_sprite",
     "title": "Save sprite",
-    "description": "Save the document, possibly overwriting its file. Use copy=true with a different file to keep the document name. Single-image formats may write numbered files for each frame.",
+    "description": "Save a single document at its exact path. Use copy=true with a different file or export_assets for numbered frame sequences. Read files for the actual paths. Live outputs cannot overwrite another open sprite.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2970,7 +2970,7 @@
               "x-handler": "update_cel"
             },
             {
-              "description": "Copy a cel's image to another layer or frame, optionally from another sprite. Indexed destinations require matching colors in their palette. Transparency is mapped separately.",
+              "description": "Copy a cel's image to a different layer, frame or sprite. Copying onto itself is rejected. Indexed destinations require matching colors in their palette. Transparency is mapped separately.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -3846,7 +3846,7 @@
               "x-handler": "use_tool"
             },
             {
-              "description": "Draws an image file (PNG, etc.) into a layer/frame at (x,y). mode 'blend' composites over existing pixels, 'copy' overwrites the area, 'replace' swaps the whole cel image. Optional source crop, scale or target size.",
+              "description": "Draw an image file at (x,y). Use blend to composite, copy to overwrite the area or replace to swap the whole cel. Indexed files use their own colors and require matching colors in indexed destinations. Optional crop, scale or target size.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -6752,7 +6752,7 @@
               "x-handler": "tileset"
             },
             {
-              "description": "Write cells or rows starting at col and row. A -1 or null in rows skips that cell.",
+              "description": "Write existing tile indices starting at col and row. Zero clears a cell. A -1 or null in rows skips that cell. The whole edit is checked before writing.",
               "type": "object",
               "properties": {
                 "kind": {

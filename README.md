@@ -67,7 +67,7 @@ The server bundles six workflows. Each skill guides a sequence of calls and adds
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Upgrading to 0.7.3.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+**Upgrading to 0.7.4.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
 
 **Editing scope.** Live inspections restore the active tab, layer and frame even on failure. Use a unique layer path or index if names repeat. Drawing and clearing respect parent locks. Clearing with `useSelection=true` requires a selection. Use one frame selector per deletion and list each frame once. Moving a single-frame tag's frame moves the tag and its metadata too.
 
@@ -79,8 +79,11 @@ Image sequences and sprite sheets render to temporary directories. The server ch
 
 Live saves render a copy first. Only after publication does Aseprite mark the document saved, using a second private save. This requires extra temporary space. If the document changes between these steps, the server reports that the files were written and leaves the newer edits unsaved.
 
-### Editing safeguards in 0.7.3
+### Editing safeguards in 0.7.4
 
+- Document saves and automatic batch writebacks must produce one file at the requested path. For numbered PNGs, use `export_assets` or `save_sprite` with `copy=true`. Read `files` for the actual paths. Live saves, copies and exports check for conflicts with open tabs, including numbered outputs.
+- Indexed image imports use the source palette. Indexed destinations require matching colors. Linked cels share one remap, and the transparent index remains visible on background layers. Use integer indices within the palette. A ramp may start at the end of the palette to append colors.
+- Copying a cel onto itself and removing a group with a locked descendant are rejected. Tilemap edits validate the full input before committing. Use existing tile IDs, zero to clear, or `-1` or `null` in rows to skip a cell. Read legend rows by Unicode character.
 - Moving a cel with `edit_cels` (`kind=update`, `toFrame`) rejects occupied destinations by default. To intentionally replace the destination, include `overwrite=true` inside `operation`. The same rule applies to `edit_cels.update` in a batch.
 - For duplicate tag and slice names, use a one-based index where supported or rename the item. Tag ranges must be ordered. Merging checks locks on both layers and their children. Flattening requires unlocked layers.
 - `draw.text` with `measureOnly=true` only measures text. A measurement-only batch also leaves files untouched. Drawing pixels into an empty frame takes one undo step.
@@ -214,7 +217,7 @@ python3 tests/acceptance.py --live
 python3 tests/acceptance.py --live --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
 ```
 
-If Aseprite is closed, add `--launch` to a live test to exercise startup. Use a dedicated idle session for mcp-lazy tests. If the port is busy, identify the owning session before proceeding.
+If Aseprite is closed, add `--launch` to a live test to exercise startup. With existing tabs in an idle editor, `--preserve-open` runs on temporary canvases and checks that the original document summaries and active tab are restored. Use a dedicated idle session for mcp-lazy tests. If the port is busy, identify the owning session before proceeding.
 
 After building the release binary, run the first command for protocol checks alone. The other two also execute all six workflows on a disposable sprite in Aseprite. The last command expects a dedicated mcp-lazy launcher.
 

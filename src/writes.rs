@@ -61,7 +61,7 @@ struct Product {
 }
 
 impl Target {
-    fn products(&self, expected: Option<u64>) -> Result<Vec<Product>> {
+    fn products(&self, expected: Option<u64>, sequence: bool) -> Result<Vec<Product>> {
         let Some(dir) = &self.stage else {
             validate(&self.path, self.before.as_ref())?;
             return Ok(vec![]);
@@ -92,21 +92,29 @@ impl Target {
                 products.len()
             );
         }
+        ensure!(
+            sequence || (products.len() == 1 && products[0].dest == self.path),
+            "Document save requires one file at {}. Use export_assets or save_sprite with copy=true for a sequence",
+            self.path.display()
+        );
         products.sort_by(|l, r| l.dest.cmp(&r.dest));
         Ok(products)
     }
 }
 
-fn distinct(left: &Path, right: &Path) -> Result<()> {
-    let alias = match (stamp(left)?, stamp(right)?) {
-        (Some(l), Some(r)) => (l.dev, l.inode) == (r.dev, r.inode),
+fn aliases(left: &Path, right: &Path) -> bool {
+    match (left.metadata(), right.metadata()) {
+        (Ok(l), Ok(r)) => (l.dev(), l.ino()) == (r.dev(), r.ino()),
         _ => {
             left == right
                 || (cfg!(target_os = "macos") && left.as_os_str().eq_ignore_ascii_case(right))
         }
-    };
+    }
+}
+
+fn distinct(left: &Path, right: &Path) -> Result<()> {
     ensure!(
-        !alias,
+        !aliases(left, right),
         "Output paths must be distinct: {} and {}",
         left.display(),
         right.display()
@@ -162,6 +170,8 @@ fn publish(products: &mut [Product]) -> Result<()> {
 pub struct Writes {
     outputs: Vec<Target>,
     writeback: Option<Target>,
+    sequence: bool,
+    protected: Vec<PathBuf>,
     locks: HashMap<(u64, u64), File>,
 }
 impl Writes {
@@ -191,7 +201,10 @@ impl Writes {
     }
 
     pub fn begin(name: &str, a: &mut Value, live: bool, read_only: bool) -> Result<Self> {
-        let mut w = Self::default();
+        let mut w = Self {
+            sequence: name == "export" || (name == "save_sprite" && a["copy"] == true),
+            ..Self::default()
+        };
         let fields: &[&str] = match name {
             "export_sprite_sheet" => &["textureFilename", "dataFilename"],
             "import_sprite_sheet" => &["saveAs"],
@@ -244,6 +257,50 @@ impl Writes {
         Ok(w)
     }
 
+    pub fn has_outputs(&self) -> bool {
+        !self.outputs.is_empty()
+    }
+
+    // Check named destinations before creating a tab or writing a non-staged
+    // output. Numbered exports also need a check of the actual product names.
+    pub fn protect_open(&mut self, name: &str, args: &Value, tabs: &Value) -> Result<()> {
+        let binding = name == "set_sprite_properties" || (name == "save_sprite" && !self.sequence);
+        for tab in tabs.as_array().context("missing open documents")? {
+            let file = Path::new(tab["filename"].as_str().context("missing filename")?);
+            if !file.is_absolute() {
+                continue;
+            }
+            let owner = match &args["sprite"] {
+                Value::Null => tab["active"] == true,
+                Value::Number(_) => tab["id"] == args["sprite"],
+                Value::String(s) => {
+                    Path::new(s) == file || file.file_name().is_some_and(|f| f == s.as_str())
+                }
+                _ => false,
+            };
+            if !(binding && owner) {
+                self.protected
+                    .push(file.canonicalize().unwrap_or_else(|_| file.to_owned()));
+            }
+        }
+        for output in &self.outputs {
+            self.check_open(&output.path)?;
+        }
+        if let Some(file) = args["filename"].as_str() {
+            self.check_open(Path::new(file))?;
+        }
+        Ok(())
+    }
+
+    fn check_open(&self, dest: &Path) -> Result<()> {
+        ensure!(
+            !self.protected.iter().any(|p| aliases(dest, p)),
+            "Output belongs to an open sprite: {}",
+            dest.display()
+        );
+        Ok(())
+    }
+
     pub fn verify(&self, name: &str, mut response: Value) -> Result<Value> {
         let expected = response
             .as_object_mut()
@@ -251,19 +308,30 @@ impl Writes {
             .and_then(|v| v.as_u64());
         let mut products = Vec::new();
         for target in &self.outputs {
-            let items = target.products(if name == "export_sprite_sheet" {
-                Some(1)
-            } else {
-                expected
-            })?;
-            if name == "export_sprite_sheet" {
-                ensure!(
-                    items.first().is_some_and(|p| p.dest == target.path),
-                    "Unexpected sheet output for {}",
-                    target.path.display()
-                );
+            let items = target.products(
+                if name == "export_sprite_sheet" {
+                    Some(1)
+                } else {
+                    expected
+                },
+                self.sequence,
+            )?;
+            if self.sequence {
+                for item in &items {
+                    self.check_open(&item.dest)?;
+                }
             }
             if matches!(name, "save_sprite" | "export") {
+                if name == "save_sprite"
+                    && self.sequence
+                    && !items.is_empty()
+                    && !items.iter().any(|p| p.dest == target.path)
+                {
+                    response["result"]
+                        .as_object_mut()
+                        .context("missing save result")?
+                        .remove("saved");
+                }
                 response["result"]["files"] = if target.stage.is_some() {
                     json!(items.iter().map(|p| &p.dest).collect::<Vec<_>>())
                 } else {
@@ -280,7 +348,7 @@ impl Writes {
                     && path.parent().context("missing directory")?.canonicalize()?
                         == t.path.parent().context("missing target directory")?
                 {
-                    products.extend(t.products(expected)?);
+                    products.extend(t.products(expected, false)?);
                 } else {
                     validate(path, None)?;
                 }
@@ -289,6 +357,47 @@ impl Writes {
         publish(&mut products)?;
         Ok(response)
     }
+}
+
+#[test]
+fn protect_open_sequence_members_and_aliases() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let open = dir.path().join("sheet2.png");
+    let alias = dir.path().join("alias.png");
+    fs::write(&open, b"keep")?;
+    fs::hard_link(&open, &alias)?;
+    let tabs = json!([{"id":3,"filename":open}]);
+    let mut args = json!({"sprite":4,"file":alias});
+    let mut w = Writes::begin("save_sprite", &mut args, true, false)?;
+    assert!(w.protect_open("save_sprite", &args, &tabs).is_err());
+    drop(w);
+    let mut args = json!({"sprite":4,"file":dir.path().join("sheet.png")});
+    let mut w = Writes::begin("export", &mut args, true, true)?;
+    w.protect_open("export", &args, &tabs)?;
+    let stage = Path::new(args["_stage"]["file"].as_str().unwrap());
+    for n in [1, 2] {
+        fs::write(stage.with_file_name(format!("sheet{n}.png")), b"new")?;
+    }
+    let err = w.verify("export", json!({"expectedFiles":2})).unwrap_err();
+    assert!(err.to_string().contains("open sprite"));
+    assert_eq!(fs::read(open)?, b"keep");
+    assert!(!dir.path().join("sheet1.png").exists());
+    Ok(())
+}
+
+#[test]
+fn reject_redirected_single_document() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut args = json!({"file":dir.path().join("out.png")});
+    let w = Writes::begin("save_sprite", &mut args, true, false)?;
+    let stage = Path::new(args["_stage"]["file"].as_str().unwrap());
+    fs::write(stage.with_file_name("out1.png"), b"new")?;
+    let err = w
+        .verify("save_sprite", json!({"expectedFiles":1}))
+        .unwrap_err();
+    assert!(err.to_string().contains("requires one file"));
+    assert!(!dir.path().join("out1.png").exists());
+    Ok(())
 }
 
 #[test]
