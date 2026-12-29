@@ -1537,7 +1537,7 @@
               "x-handler": "duplicate_sprite"
             },
             {
-              "description": "Opens an image and slices it into frames (File > Import Sprite Sheet). Optionally saves the result.",
+              "description": "Slice a separate copy of the on-disk image into frames. Open tabs and their unsaved edits stay untouched. Batch requires saveAs.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -2501,7 +2501,7 @@
               "x-handler": "add_layer"
             },
             {
-              "description": "Changes layer properties: name, visibility, lock, opacity, blend mode, color, data, parent group, stack position.",
+              "description": "Change layer properties, parent group or stack position. Unlock the source and destination groups before moving. Only empty tilemaps can switch tilesets.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -2970,7 +2970,7 @@
               "x-handler": "update_cel"
             },
             {
-              "description": "Copy a cel's image to a different layer, frame or sprite. Copying onto itself is rejected. Indexed destinations require matching colors in their palette. Transparency is mapped separately.",
+              "description": "Copy a cel's image to a different layer, frame or sprite. Tilemaps must share a tileset. Indexed destinations require matching colors in their palette. Transparency is mapped separately.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -3347,7 +3347,7 @@
               "x-handler": "delete_cel"
             },
             {
-              "description": "Clear or fill unlocked cels. Pass rect or useSelection=true to limit the edit. Omitting both affects the entire cel.",
+              "description": "Clear or fill unlocked cels. Include all linked frames or unlink first. Pass rect or useSelection=true to limit the edit. Omitting both affects the entire cel.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -4307,7 +4307,7 @@
           "type": "object",
           "anyOf": [
             {
-              "description": "Replaces one color with another on a layer (or all layers) across frames, with optional per-channel tolerance (RGB).",
+              "description": "Replace one color on a layer or all layers across frames, with optional per-channel tolerance (RGB). Include all linked frames or unlink first.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -5062,7 +5062,7 @@
   {
     "name": "edit_palette",
     "title": "Edit palette",
-    "description": "Set palette colors or reorganize entries, ramps and indices. Indexed palette changes can affect several frames. For a pixel color swap use edit_colors.",
+    "description": "Set palette colors or reorganize entries, ramps and indices. Indexed palettes need 1 to 256 colors and must cover all used indices. Use entries with remapping to remove used colors.",
     "inputSchema": {
       "type": "object",
       "properties": {

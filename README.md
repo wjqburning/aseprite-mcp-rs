@@ -67,7 +67,7 @@ The server bundles six workflows. Each skill guides a sequence of calls and adds
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Upgrading to 0.7.4.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+**Upgrading to 0.7.5.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
 
 **Editing scope.** Live inspections restore the active tab, layer and frame even on failure. Use a unique layer path or index if names repeat. Drawing and clearing respect parent locks. Clearing with `useSelection=true` requires a selection. Use one frame selector per deletion and list each frame once. Moving a single-frame tag's frame moves the tag and its metadata too.
 
@@ -79,8 +79,11 @@ Image sequences and sprite sheets render to temporary directories. The server ch
 
 Live saves render a copy first. Only after publication does Aseprite mark the document saved, using a second private save. This requires extra temporary space. If the document changes between these steps, the server reports that the files were written and leaves the newer edits unsaved.
 
-### Editing safeguards in 0.7.4
+### Editing safeguards in 0.7.5
 
+- Sheet import reads the saved image into a separate document. Save any edits you want included first. A failed creation closes its own temporary tab. A failed metadata edit keeps the previous filename.
+- When replacing or clearing pixels, include every frame sharing the image. To edit a single linked frame, unlink it first with `edit_cels` and `kind=links, action=unlink`. Copy tilemap cels only between layers sharing a tileset. Switch tilesets before adding cels.
+- Use unique slice and tileset names. Unlock both groups before moving a layer. Palette resizing preserves the transparent slot and rejects out-of-range pixel or tile colors. Image imports check colors within the requested crop.
 - Document saves and automatic batch writebacks must produce one file at the requested path. For numbered PNGs, use `export_assets` or `save_sprite` with `copy=true`. Read `files` for the actual paths. Live saves, copies and exports check for conflicts with open tabs, including numbered outputs.
 - Indexed image imports use the source palette. Indexed destinations require matching colors. Linked cels share one remap, and the transparent index remains visible on background layers. Use integer indices within the palette. A ramp may start at the end of the palette to append colors.
 - Copying a cel onto itself and removing a group with a locked descendant are rejected. Tilemap edits validate the full input before committing. Use existing tile IDs, zero to clear, or `-1` or `null` in rows to skip a cell. Read legend rows by Unicode character.

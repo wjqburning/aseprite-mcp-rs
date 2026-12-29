@@ -270,8 +270,21 @@ impl Editor {
             let tabs = self.invoke("list_sprites", mode, &json!({}), true).await?;
             writes.protect_open(handler, &a, &tabs["result"])?;
         }
-        let mut saved = writes.verify(handler, self.invoke(handler, mode, &a, read_only).await?)?;
-        if let Some(token) = saved.as_object_mut().and_then(|o| o.remove("pendingSave")) {
+        let mut reply = self.invoke(handler, mode, &a, read_only).await?;
+        let token = reply.as_object_mut().and_then(|o| o.remove("pendingSave"));
+        let mut saved = match writes.verify(handler, reply) {
+            Ok(saved) => saved,
+            Err(err) => {
+                if let Some(token) = token {
+                    let abort = json!({"token":token, "abort":true});
+                    if let Err(cleanup) = self.invoke("finish_save", mode, &abort, false).await {
+                        return Err(err.context(format!("Could not cancel live save: {cleanup}")));
+                    }
+                }
+                return Err(err);
+            }
+        };
+        if let Some(token) = token {
             // Only acknowledge the live save after publication. Never save back
             // through a staging file that may now be linked to a published file.
             let dir = tempfile::tempdir().context("Files written, cannot finalize live tab")?;

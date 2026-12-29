@@ -125,7 +125,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.7.4"
+    assert status["batch"]["runtime"] == "0.7.5"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:
@@ -336,6 +336,10 @@ def scope_checks(c, root):
         before = (root / file).read_bytes()
         fails("locked", edit, "remove_content", operation=clear)
         fails("locked", edit, "draw", operation=pixel)
+        if layer == "group":
+            for field in ("above","below"):
+                fails("locked", edit, "edit_layers", operation=dict(kind="add", name="extra", **{field:"ink"}))
+            fails("locked", edit, "edit_layers", operation=dict(kind="update", layer="ink", parent="", editable=True))
         assert before == (root / file).read_bytes()
     edit("edit_layers", operation=dict(kind="update", layer="group", editable=True))
     edit("edit_layers", operation=dict(kind="add", name="ink"))
@@ -420,9 +424,14 @@ def indexed_checks(c, root):
     for file in ("red1.png", "red2.png"):
         (root / file).write_bytes(b"keep")
     png = (root / "red.png").read_bytes()
-    fails("requires one file", edit, "red.png", "edit_frames", "add", count=1)
-    assert (root / "red.png").read_bytes() == png
-    assert all((root / f"red{i}.png").read_bytes() == b"keep" for i in (1,2))
+    (root / "alias-dir").mkdir()
+    for ref in ("red.png", "./red.png", "alias-dir/../red.png"):
+        fails("requires one file", edit, ref, "edit_frames", "add", count=1)
+        assert (root / "red.png").read_bytes() == png
+        assert all((root / f"red{i}.png").read_bytes() == b"keep" for i in (1,2))
+    (root / "ordinary.png").write_bytes(png)
+    edit("./ordinary.png", "draw", "pixels", pixels=[dict(x=1,y=0,color=1)])
+    assert sample("ordinary.png") == ["#ff0000ff"]*2
     before = (root / source).read_bytes()
     for value in [-1, 3, 257, 1.5, {"index": 3}]:
         fails("valid palette index", edit, source, "draw", "pixels", pixels=[dict(x=0,y=0,color=value)])
@@ -437,6 +446,14 @@ def indexed_checks(c, root):
     assert result["remappedPixels"] == 1
     cels = edit(source, "inspect_sprite", "cels")
     assert len(cels) == 2 and cels[0]["imageId"] == cels[1]["imageId"]
+    before = (root / source).read_bytes()
+    fails("linked outside", edit, source, "edit_colors", "replace", frame=2, **{"from":2,"to":1})
+    fails("linked outside", edit, source, "remove_content", "clear_pixels", frame=1)
+    fails("linked outside", edit, source, "draw", "pixels", frame=1, pixels=[dict(x=0,y=0,color=1)])
+    fails("still in use", edit, source, "edit_palette", "set", size=2)
+    fails("still in use", edit, source, "edit_palette", "entries", action="remove", indices=[1], remapPixels=False)
+    fails("256 colors", edit, source, "edit_palette", "set", start=255, colors=palette[:2])
+    assert (root / source).read_bytes() == before
     expected = ["#ff0000ff", None]
     for frame in (1,2):
         assert sample(source, frame=frame) == expected
@@ -445,12 +462,28 @@ def indexed_checks(c, root):
     blank("bg.aseprite", background=0, backgroundLayer=True)
     assert sample("bg.aseprite", layer=1) == [0,0]
     assert sample("bg.aseprite") == ["#000000ff"]*2
+    for src,dst in [(0,1),(1,0)]:
+        result = edit("bg.aseprite","edit_colors","remap",layer=1,mapping=[{"from":src,"to":dst}])
+        assert result["changedPixels"] == 16 and sample("bg.aseprite", layer=1) == [dst,dst]
+    fails("Transparent source", edit, source, "edit_colors", "remap", layer=1, mapping=[{"from":0,"to":1}])
+    edit(source,"edit_colors","replace", frames=[1,2], **{"from":2,"to":1})
+    assert all(sample(source, frame=n)[0] == "#00ff00ff" for n in (1,2))
+    edit(source,"edit_cels","links",layer=1,action="unlink",frames=[1,2])
     c.call("create_sprite", backend="batch", operation=dict(kind="blank", file="rgb.aseprite", width=4,height=4))
     for file in [source,"rgb.aseprite"]:
         edit(file, "draw", "image", file="red.png", mode="replace", frame=1)
         assert sample(file, frame=1) == expected
     edit(source, "edit_layers", "add", name="imported", image="red.png")
     assert sample(source, layer="imported", frame=1) == [2,None]
+    assert sample(source, frame=2)[0] == "#00ff00ff"
+    blank("mixed.aseprite")
+    edit("mixed.aseprite","draw","pixels",pixels=[dict(x=0,y=0,color=1),dict(x=3,y=0,color=2)])
+    edit("mixed.aseprite","export_assets","image",file="mixed.png")
+    blank("crop.aseprite")
+    edit("crop.aseprite","edit_palette","set",size=2)
+    edit("crop.aseprite","draw","image",file="mixed.png",sourceRect=bounds(0,0),mode="replace")
+    assert sample("crop.aseprite") == expected
+    fails("palette lacks", edit, "crop.aseprite","draw","image",file="mixed.png",sourceRect=bounds(3,0))
     print("Single-file writeback, indexed imports, linked palette remap, background and index checks passed")
 
 
@@ -474,6 +507,18 @@ def tile_checks(c, root):
     for fields in [dict(rows=[[1,2]]),dict(rows=[[-2]]),dict(cells=[dict(col=0,row=0,tile=99)])]:
         fails("Tile index", edit, "edit_tiles", "tilemap", layer="map", action="set", frame=2, **fields)
     assert path.read_bytes() == before
+    edit("edit_tiles", "tilemap", layer="map", action="set", frame=1, rows=[[1]])
+    edit("edit_layers", "add", type="tilemap", name="map2", tileSize=dict(width=8,height=8))
+    for i in (1,2):
+        edit("edit_tiles","tileset",tileset=i,action="update",name="shared")
+    before = path.read_bytes()
+    fails("ambiguous", edit, "edit_tiles","tileset",action="add_tile",tileset="shared")
+    fails("same tileset", edit, "edit_cels","copy",fromLayer="map",fromFrame=1,toLayer="map2",toFrame=1)
+    fails("same tileset", edit, "edit_layers","update",layer="map",tileset=2)
+    assert path.read_bytes() == before
+    edit("edit_layers","update",layer="map2",tileset=1)
+    edit("edit_cels","copy",fromLayer="map",fromFrame=1,toLayer="map2",toFrame=1)
+    assert edit("inspect_tiles","tilemap",layer="map2",frame=1,action="get")["rows"][0][0] == 1
     edit("edit_layers", "update", layer="map", editable=False)
     fails("locked", edit, "edit_tiles", "tileset", action="delete_tile", tileset=1, index=1)
     print("Tile indices, locked tileset and lossless tile legends passed")
@@ -531,6 +576,11 @@ def edit_guard_checks(c, root):
     fails("ambiguous", edit, "remove_content", operation=dict(kind="frames", tag="dup"))
     fails("ambiguous", edit, names, operation=dict(kind="delete_tag", tag="dup"))
     fails("ambiguous", edit, names, operation=dict(kind="delete_slice", slice="dup"))
+    out = root / "guarded-slice.png"
+    out.write_bytes(b"keep")
+    for ref, message in [("dup","ambiguous"), ("missing","No slice")]:
+        fails(message, edit, "export_assets", operation=dict(kind="image", file=str(out), slice=ref))
+        assert out.read_bytes() == b"keep"
     fails("starts after", edit, names, operation={"kind":"add_tag","name":"bad","from":3,"to":1})
     fails("starts after", edit, names, operation={"kind":"update_tag","tag":"solo","name":"bad","from":4})
     assert stamp() == before
@@ -1144,8 +1194,12 @@ def live_indexed(live, root):
         pixels(1)
         live("undo_redo", sprite=sid, action="redo")
         pixels(2)
-        edit("draw", "image", file=file, mode="replace", frame=1)
+        fails("linked outside", edit, "draw", "image", file=file, mode="replace", frame=1)
         pixels(2)
+        edit("edit_cels","links",layer=1,frames=[1,2],action="unlink")
+        edit("draw", "image", file=file, mode="replace", frame=1)
+        for frame in [1,2]:
+            assert edit("inspect_sprite","pixels",frame=frame,format="hex",rect=bounds(0,0))["rows"] == [["#ff0000ff"]]
     finally:
         live("close_sprite", sprite=sid, discardChanges=True)
     print("Live cel preservation, linked remapping, indexed PNG, undo and redo passed")
@@ -1182,12 +1236,57 @@ def live_tiles(live, root):
     print("Live tile validation, atomic creation, undo and redo passed")
 
 
+def live_creation_checks(live, root):
+    def tabs():
+        return live("inspect_editor", operation=dict(kind="sprites"))
+
+    def create(**fields):
+        return live("create_sprite", operation=fields)
+
+    before = tabs()
+    palette = ["#000000","#ffaa00"]
+    fails("palette index", create, kind="blank", width=17, height=13,
+          colorMode="indexed", palette=palette, background=2)
+    assert tabs() == before
+    fails("requires one file", create, kind="blank", width=19, height=12,
+          frames=2, background="#ff0000", file=str(root/"failed-create.png"))
+    assert tabs() == before and not list(root.glob("failed-create*.png"))
+    sheet, sliced, other = (str(root / n) for n in ("source-sheet.png","sliced.aseprite","wrong.png"))
+    sid = create(kind="blank", width=12, height=8, colorMode="indexed",
+                 palette=palette, background=1, file=sheet)["id"]
+    ids = [sid]
+    try:
+        fails("palette index", live, "edit_metadata", sprite=sid,
+              operation=dict(kind="sprite",filename=other,transparentColor=2,data="invalid"))
+        info = live("inspect_sprite",sprite=sid,operation=dict(kind="info"))
+        assert info["filename"] == sheet and not info["modified"] and not info.get("data")
+        assert live("save_sprite",sprite=sid)["files"] == [sheet] and not Path(other).exists()
+        live("draw",sprite=sid,operation=dict(kind="pixels",pixels=[dict(x=0,y=0,color=0)]))
+        original = Path(sheet).read_bytes()
+        result = create(kind="from_sheet", file=sheet, frameWidth=4,frameHeight=4,saveAs=sliced)
+        assert result["id"] != sid
+        ids.append(result["id"])
+        assert result["frames"] == 3 and result["width"] == 4 and result["filename"] == sliced
+        info = live("inspect_sprite",sprite=sid,operation=dict(kind="info"))
+        assert info["filename"] == sheet and info["modified"] and info["frames"] == 1 and info["width"] == 12
+        assert Path(sheet).read_bytes() == original
+        for doc, pixel in [(sid,None),(result["id"],"#ffaa00ff")]:
+            assert live("inspect_sprite",sprite=doc,operation=dict(kind="pixels", frame=1,
+                        format="hex",rect=bounds(0,0)))["rows"] == [[pixel]]
+    finally:
+        for doc in reversed(ids):
+            live("close_sprite",sprite=doc,discardChanges=True)
+    assert tabs() == before
+    print("Live creation rollback, rename failure and independent sheet import passed")
+
+
 def live_checks(c, root, baseline=()):
     def live(tool, /, **args):
         return c.call(tool, backend="live", **args)
 
     assert live("inspect_editor", operation=dict(kind="state"))["ui"]
     assert live("inspect_editor", operation=dict(kind="sprites")) == list(baseline), "unexpected editor documents"
+    live_creation_checks(live, root)
     live_edit_guards(live, root)
     live_scope_checks(live, root, baseline)
     live_indexed(live, root)

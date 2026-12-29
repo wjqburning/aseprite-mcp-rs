@@ -246,6 +246,14 @@ impl Writes {
         {
             let path = Path::new(p);
             let target = w.target(path, !output::native(path))?;
+            // Resolve the same parent for the editor, directory lock and publisher.
+            // Keep the basename intact so a symlink cannot redirect the write.
+            let key = if a["filename"].is_string() {
+                "filename"
+            } else {
+                "sprite"
+            };
+            a[key] = json!(target.path);
             if let Some(d) = &target.stage {
                 a["_stage"]["writeback"] = json!(
                     d.path()
@@ -343,11 +351,12 @@ impl Writes {
         if let Some(saved) = response["saved"].as_array() {
             for p in saved {
                 let path = Path::new(p.as_str().context("invalid saved path")?);
-                if let Some(t) = &self.writeback
-                    && path.file_name() == t.path.file_name()
-                    && path.parent().context("missing directory")?.canonicalize()?
-                        == t.path.parent().context("missing target directory")?
-                {
+                if let Some(t) = &self.writeback {
+                    ensure!(
+                        path == t.path,
+                        "Unexpected writeback path: {}",
+                        path.display()
+                    );
                     products.extend(t.products(expected, false)?);
                 } else {
                     validate(path, None)?;
