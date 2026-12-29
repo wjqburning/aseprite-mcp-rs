@@ -1,2 +1,3 @@
 # Preserve the original bytes of embedded third-party reference files.
 data/** -text
+skills/**/SKILL.md text eol=lf

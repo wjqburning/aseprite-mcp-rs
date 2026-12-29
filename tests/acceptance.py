@@ -15,17 +15,22 @@ SERVER = ROOT / "target" / "release" / "aseprite-mcp-rs"
 
 
 class Client:
-    def __init__(self, binary, folder, live, env=None):
+    def __init__(self, binary, folder, live, env=None, *, discover=False):
         self.p = subprocess.Popen([binary], cwd=folder, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, bufsize=0, env={**os.environ,
             "ASEPRITE_MCP_PORT": "41234" if live else "0", **(env or {})})
         self.idx = 0
+        self.discover = discover
         self.passed = set()
         self.catalog = {}
         try:
-            self.info = self.rpc("initialize", {"protocolVersion": "2025-11-25",
-                "capabilities": {}, "clientInfo": {"name": "aseprite-check", "version": "1"}})
-            self.rpc("notifications/initialized", {}, notice=True)
+            if discover:
+                self.info = self.rpc("server/discover", {})
+                assert "2026-07-28" in self.info["supportedVersions"]
+            else:
+                self.info = self.rpc("initialize", {"protocolVersion": "2025-11-25",
+                    "capabilities": {}, "clientInfo": {"name": "aseprite-check", "version": "1"}})
+                self.rpc("notifications/initialized", {}, notice=True)
             self.catalog = {t["name"]: t for t in self.rpc("tools/list", {})["tools"]}
         except BaseException:
             self.close()
@@ -39,6 +44,12 @@ class Client:
 
     def rpc(self, method, params, notice=False):
         self.idx += 1
+        if self.discover:
+            params = {**params, "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {"name": "aseprite-check", "version": "1"},
+            }}
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
         if not notice:
             msg["id"] = self.idx
@@ -57,6 +68,8 @@ class Client:
             assert reply["id"] == self.idx, reply["id"]
             if "error" in reply:
                 raise ValueError(str(reply["error"])[:350])
+            if self.discover:
+                assert reply["result"]["resultType"] == "complete"
             return reply["result"]
         raise TimeoutError(method)
 
@@ -86,8 +99,8 @@ class Client:
 
 
 @contextmanager
-def session(binary, folder, live, env=None):
-    c = Client(binary, folder, live, env)
+def session(binary, folder, live, env=None, *, discover=False):
+    c = Client(binary, folder, live, env, discover=discover)
     try:
         yield c
     finally:
@@ -106,7 +119,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.5.0"
+    assert status["batch"]["runtime"] == "0.6.0"
     fails("not connected", call, "app_state", backend="live")
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:

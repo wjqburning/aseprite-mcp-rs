@@ -30,6 +30,23 @@ cargo build --release --locked
 
 **可选的 mcp-lazy 启动方式**　运行 `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`。切换旧版服务前先核对占用端口的客户端和会话。同一端口只能由一个服务监听。
 
+## Agent 技能（0.6.0）
+
+服务内嵌了 6 个工作流。原有 **89 个工具**的名称和参数定义保持不变。技能用于指导调用顺序，不增加工具或权限。
+
+| 技能 | 使用场景 |
+| --- | --- |
+| [aseprite-workspace](skills/aseprite-workspace/SKILL.md) | 选择实时画布或磁盘文件，创建快照，恢复到新文件。 |
+| [aseprite-drawing](skills/aseprite-drawing/SKILL.md) | 在指定图层和帧编辑像素、形状、选区和描边。 |
+| [aseprite-animation](skills/aseprite-animation/SKILL.md) | 制作补间、镜像标签，设置锚点和动画事件。 |
+| [aseprite-palette](skills/aseprite-palette/SKILL.md) | 提取、整理和重映射颜色，处理索引色板。 |
+| [aseprite-inspection](skills/aseprite-inspection/SKILL.md) | 只读检查脚底漂移、帧时长、循环衔接和帧差异。 |
+| [aseprite-export](skills/aseprite-export/SKILL.md) | 导出 PNG、GIF、精灵表或 Unreal Paper2D 图集。 |
+
+**原生发现。** 支持 [Skills over MCP](https://skills.extensions.modelcontextprotocol.io/) 的客户端能发现 `io.modelcontextprotocol/skills` 扩展，通过 `skills/list` 或 `skills/get` 获取技能信息，使用 `resources/read` 读取 Markdown。例如，将 `{"uri":"skill://aseprite-inspection/SKILL.md"}` 分别传给 `skills/get` 和 `resources/read`。前者返回元数据及含字节数和 SHA-256 摘要的文件清单，后者返回正文。`resources/list` 也会列出这些文件。仅允许读取已内嵌的资源。
+
+**本地发现。** 如果客户端支持本地技能，将对应版本的 6 个 `skills/aseprite-*` 文件夹复制或软链到技能目录（例如 Codex 的 `~/.agents/skills/`），并保留 MCP 服务配置。每个客户端选一种发现方式即可，避免重复条目。在新的 Codex 会话里可以试试“用 $aseprite-inspection 检查走路动画循环时脚底有没有漂移，保留原文件不动”。
+
 ## 批处理和实时编辑
 
 | `backend` | 使用场景 | 行为 |
@@ -169,10 +186,18 @@ python3 tests/acceptance.py --live --lazy --server "$HOME/.local/bin/mcp/aseprit
 
 确认应用还未启动时，可在实时测试中加 `--launch` 测试启动流程。通过 mcp-lazy 验证时需使用独立的空闲会话。端口被其他进程占用时，先核对会话归属。
 
+完成 release 构建后，第一条命令可单独测试协议。后两条还会在 Aseprite 中使用临时精灵运行全部 6 个工作流。最后一条需要独立的 mcp-lazy 启动入口。
+
+```sh
+python3 -B tests/skills.py
+python3 -B tests/skills.py --examples
+python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
+```
+
 本机 Codex CLI 0.180.0-alpha.5.1 在隔离配置下向本地模拟模型提交了全部 89 个原生工具。通过 mcp-lazy 0.7.3 另有一个生命周期管理工具。多边形选区使用连续套索路径，替换颜色时颜色参数与帧范围分开解析。实时桥接校验连接来源与本机监听地址，重连时只对仍然打开的文档解除事件监听。
 
 ## 来源和许可
 
-Rust 服务使用 MCP Rust SDK（rmcp）、jsonschema、Tokio、tokio-tungstenite、image 和 gif。版本见 [Cargo.toml](Cargo.toml) 和 [Cargo.lock](Cargo.lock)。
+Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tokio-tungstenite、image 和 gif。版本见 [Cargo.toml](Cargo.toml) 和 [Cargo.lock](Cargo.lock)。
 
 工具定义由 [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp) 的工具清单转换，沿用其 Lua 运行时、桥接扩展、命令和偏好数据，修正了多边形选择行为。原 MIT 声明见 [LICENSE](LICENSE)。内嵌的 [Aseprite API 文档](https://github.com/aseprite/api) 保留[独立许可](data/api/LICENSE.txt)。本项目不含 Aseprite 应用程序。

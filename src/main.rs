@@ -4,6 +4,7 @@ mod editor;
 mod frames;
 mod output;
 mod reference;
+mod skills;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -102,13 +103,44 @@ impl Catalog {
 }
 struct Server {
     catalog: Catalog,
+    skills: skills::Skills,
     editor: Mutex<Editor>,
 }
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_skills().build())
           .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"),env!("CARGO_PKG_VERSION")))
           .with_instructions("Auto uses an attached editor, otherwise batch. In batch, supply a sprite file. Edits save by default. Use backend=live for unsaved work. Coordinates are {x,y}, pixels are {x,y,color}. Frames and layers start at 1.")
+    }
+    async fn list_skills(
+        &self,
+        params: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        skills::first_page(params)?;
+        Ok(self.skills.list())
+    }
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        self.skills.get(&request.uri)
+    }
+    async fn list_resources(
+        &self,
+        params: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        skills::first_page(params)?;
+        Ok(self.skills.resources())
+    }
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.skills.read(&request.uri)
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         self.catalog.tools.iter().find(|t| t.name == name).cloned()
@@ -154,6 +186,7 @@ fn main() -> Result<()> {
 async fn run() -> Result<()> {
     let server = Server {
         catalog: Catalog::new()?,
+        skills: skills::Skills::new()?,
         editor: Mutex::new(Editor::new().await?),
     };
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

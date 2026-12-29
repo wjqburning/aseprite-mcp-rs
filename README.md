@@ -30,6 +30,23 @@ cargo build --release --locked
 
 **Optional mcp-lazy launcher.** Use `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`. Before replacing an older installation, check which client and session own the bridge port. Only one server can listen on a given port.
 
+## Agent skills (0.6.0)
+
+The server bundles six workflows. All **89 tools** keep their existing names and schemas. A skill guides a sequence of calls and adds no tools or permissions.
+
+| Skill | When to use it |
+| --- | --- |
+| [aseprite-workspace](skills/aseprite-workspace/SKILL.md) | Choose a live tab or disk file, take a snapshot, or restore to a new file. |
+| [aseprite-drawing](skills/aseprite-drawing/SKILL.md) | Edit pixels, shapes, selections, and outlines on the intended layer and frame. |
+| [aseprite-animation](skills/aseprite-animation/SKILL.md) | Tween frames, mirror tags, or place anchors and events. |
+| [aseprite-palette](skills/aseprite-palette/SKILL.md) | Extract, organize, and remap colors, including indexed palettes. |
+| [aseprite-inspection](skills/aseprite-inspection/SKILL.md) | Check foot sliding, timing, loop seams, and frame differences without editing. |
+| [aseprite-export](skills/aseprite-export/SKILL.md) | Deliver PNGs, GIFs, sprite sheets, or Unreal Paper2D atlases. |
+
+**Native discovery.** Clients that support [Skills over MCP](https://skills.extensions.modelcontextprotocol.io/) can discover `io.modelcontextprotocol/skills`, call `skills/list` or `skills/get`, then use `resources/read` for the Markdown. For example, pass `{"uri":"skill://aseprite-inspection/SKILL.md"}` to both `skills/get` and `resources/read`. The former returns metadata and a file manifest with byte size and SHA-256 digest. The latter returns the file contents. The same files appear in `resources/list`. Only bundled URIs are readable.
+
+**Local discovery.** If your client reads local skills, copy or symlink the six `skills/aseprite-*` folders from the matching release into its skills directory (for example, `~/.agents/skills/` for Codex). Keep the MCP server configured. Choose one discovery method per client to avoid duplicate entries. In a new Codex session try “Use $aseprite-inspection to check the walk loop for foot drift without editing the file.”
+
 ## Batch and live editing
 
 | `backend` | When to use it | What happens |
@@ -169,10 +186,18 @@ python3 tests/acceptance.py --live --lazy --server "$HOME/.local/bin/mcp/aseprit
 
 If Aseprite is closed, add `--launch` to a live test to exercise startup. Use a dedicated idle session for mcp-lazy tests. If the port is busy, identify the owning session before proceeding.
 
+After building the release binary, run the first command for protocol checks alone. The other two also execute all six workflows on a disposable sprite in Aseprite. The last command expects a dedicated mcp-lazy launcher.
+
+```sh
+python3 -B tests/skills.py
+python3 -B tests/skills.py --examples
+python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
+```
+
 In an isolated test, Codex CLI 0.180.0-alpha.5.1 sent all 89 tool definitions to a local mock model. mcp-lazy 0.7.3 adds one lifecycle tool. Polygon selections follow a continuous lasso path. Color replacement parses color arguments separately from frame ranges. On reconnect, the bridge removes event listeners only from documents that are still open.
 
 ## Credits and licenses
 
-The Rust server uses the MCP Rust SDK (rmcp), jsonschema, Tokio, tokio-tungstenite, image, and gif. See [Cargo.toml](Cargo.toml) and [Cargo.lock](Cargo.lock) for versions.
+The Rust server uses the MCP Rust SDK (rmcp), yaml_serde, jsonschema, Tokio, tokio-tungstenite, image, and gif. See [Cargo.toml](Cargo.toml) and [Cargo.lock](Cargo.lock) for versions.
 
 The tool definitions were adapted from [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp). This project reuses its Lua runtime, bridge extension, command data, and preference data, with a fix for polygon selections. See the original [MIT license](LICENSE). The embedded [Aseprite API documentation](https://github.com/aseprite/api) retains its [own license](data/api/LICENSE.txt). Aseprite is distributed separately.
