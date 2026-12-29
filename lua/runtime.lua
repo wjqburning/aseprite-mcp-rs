@@ -3,7 +3,7 @@
 -- runner.lua) or inside the GUI through the bridge extension. Rust resolves
 -- grouped tools to individual operations before calling a Lua handler.
 
-local MCP = { version = "0.7.6", mode = "batch", handlers = {} }
+local MCP = { version = "0.7.7", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)
@@ -2496,8 +2496,9 @@ handler("select", function(a) return a.action ~= "get" and a.action ~= "save" en
     -- read only
   elseif action == "save" then
     if type(a.file) ~= "string" then fail("'file' is required") end
+    local path = MCP.ctx.stage.file
     if a.file:lower():match("%.msk$") then
-      app.command.SaveMask{ ui = false, filename = a.file }
+      app.command.SaveMask{ ui = false, filename = path }
     else
       -- Any image format: selected pixels are opaque white, the rest transparent.
       local img = Image(spr.width, spr.height, ColorMode.RGB)
@@ -2509,7 +2510,7 @@ handler("select", function(a) return a.action ~= "get" and a.action ~= "save" en
           if sel:contains(x, y) then img:drawPixel(x, y, white) end
         end
       end
-      img:saveAs(a.file)
+      img:saveAs(path)
     end
   elseif action == "load" then
     if type(a.file) ~= "string" then fail("'file' is required") end
@@ -2678,7 +2679,7 @@ end)
 handler("save_palette", false, function(a)
   local spr = MCP.sprite(a.sprite)
   if type(a.file) ~= "string" then fail("'file' is required") end
-  spr.palettes[1]:saveAs(a.file)
+  spr.palettes[1]:saveAs(MCP.ctx.stage.file)
   return { saved = a.file }
 end)
 
@@ -4164,10 +4165,12 @@ handler("clipboard", false, function(a)
     local img = cb.image
     if not img then fail("The clipboard has no image") end
     if not a.out then fail("'out' (a file path) is required") end
+    -- Inline previews already use a private Rust-owned output.
+    local path = MCP.ctx.stage.out or a.out
     if img.colorMode == ColorMode.INDEXED and app.sprite then
-      img:saveAs{ filename = a.out, palette = app.sprite.palettes[1] }
+      img:saveAs{ filename = path, palette = app.sprite.palettes[1] }
     else
-      img:saveAs(a.out)
+      img:saveAs(path)
     end
     return { file = a.out, width = img.width, height = img.height, colorMode = color_mode_name(img.colorMode) }
   elseif act == "set_image" then

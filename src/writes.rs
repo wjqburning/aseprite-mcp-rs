@@ -65,7 +65,7 @@ fn validate(path: &Path, before: Option<&Stamp>) -> Result<()> {
 struct Target {
     path: PathBuf,
     before: Option<Stamp>,
-    stage: Option<tempfile::TempDir>,
+    stage: tempfile::TempDir,
 }
 
 struct Product {
@@ -76,16 +76,19 @@ struct Product {
 }
 
 impl Target {
+    fn staged_path(&self) -> Result<PathBuf> {
+        Ok(self
+            .stage
+            .path()
+            .join(self.path.file_name().context("missing output name")?))
+    }
+
     fn products(&self, expected: Option<u64>, sequence: bool) -> Result<Vec<Product>> {
-        let Some(dir) = &self.stage else {
-            validate(&self.path, self.before.as_ref())?;
-            return Ok(vec![]);
-        };
         let mut products = Vec::new();
-        for entry in dir.path().read_dir()? {
+        for entry in self.stage.path().read_dir()? {
             let entry = entry?;
             let src = entry.path();
-            validate(&src, None)?;
+            validate(&src, self.before.as_ref())?;
             let dest = self.path.with_file_name(entry.file_name());
             let before = if dest == self.path {
                 self.before.clone()
@@ -120,6 +123,20 @@ impl Target {
         products.sort_by(|l, r| l.dest.cmp(&r.dest));
         Ok(products)
     }
+}
+
+// A moved file can still have an open tab. Resolve directory aliases even
+// when the final component no longer exists.
+fn resolved(path: &Path) -> PathBuf {
+    if let Ok(p) = path.canonicalize() {
+        return p;
+    }
+    if let (Some(dir), Some(file)) = (path.parent(), path.file_name())
+        && let Ok(dir) = dir.canonicalize()
+    {
+        return dir.join(file);
+    }
+    path.to_owned()
 }
 
 fn aliases(left: &Path, right: &Path) -> bool {
@@ -201,11 +218,12 @@ pub struct Writes {
     outputs: Vec<Target>,
     writeback: Option<Target>,
     sequence: bool,
+    source: Option<PathBuf>,
     protected: Vec<PathBuf>,
     locks: HashMap<(u64, u64), File>,
 }
 impl Writes {
-    fn target(&mut self, path: &Path, staged: bool) -> Result<Target> {
+    fn target(&mut self, path: &Path) -> Result<Target> {
         let dir = path.parent().context("invalid output path")?;
         fs::create_dir_all(dir)
             .with_context(|| format!("invalid output directory: {}", dir.display()))?;
@@ -222,7 +240,7 @@ impl Writes {
         }
         let path = dir.join(path.file_name().context("invalid output name")?);
         let before = stamp(&path)?;
-        let stage = staged.then(|| tempfile::tempdir_in(&dir)).transpose()?;
+        let stage = tempfile::tempdir_in(&dir)?;
         Ok(Target {
             path,
             before,
@@ -247,31 +265,31 @@ impl Writes {
             "select" if a["action"] == "save" => &["file"],
             _ => &[],
         };
+        // Protect the input of every output-producing operation by default.
+        // Only an actual document save may replace its own source.
+        if !fields.is_empty() && (name != "save_sprite" || w.sequence) {
+            let input = if name == "import_sprite_sheet" {
+                "file"
+            } else {
+                "sprite"
+            };
+            w.source = a[input]
+                .as_str()
+                .map(Path::new)
+                .filter(|p| p.is_absolute())
+                .map(resolved);
+        }
         for &field in fields {
             if let Some(p) = a[field].as_str() {
-                let path = Path::new(p);
-                let staged = matches!(
-                    name,
-                    "export"
-                        | "export_sprite_sheet"
-                        | "save_sprite"
-                        | "new_sprite"
-                        | "duplicate_sprite"
-                        | "import_sprite_sheet"
-                );
-                let target = w.target(path, staged)?;
+                let target = w.target(Path::new(p))?;
+                w.check_destination(&target.path)?;
                 if live && name == "save_sprite" && !w.sequence {
                     a["_revision"] = json!(target.before.as_ref().map(Stamp::revision));
                 }
                 if let Some(first) = w.outputs.first() {
                     distinct(&first.path, &target.path)?;
                 }
-                if let Some(d) = &target.stage {
-                    a["_stage"][field] = json!(
-                        d.path()
-                            .join(target.path.file_name().context("missing output name")?)
-                    );
-                }
+                a["_stage"][field] = json!(target.staged_path()?);
                 w.outputs.push(target);
             }
         }
@@ -283,7 +301,7 @@ impl Writes {
             && Path::new(p).is_absolute()
         {
             let path = Path::new(p);
-            let target = w.target(path, true)?;
+            let target = w.target(path)?;
             // Resolve the same parent for the editor, directory lock and publisher.
             // Keep the basename intact so a symlink cannot redirect the write.
             let key = if a["filename"].is_string() {
@@ -292,25 +310,8 @@ impl Writes {
                 "sprite"
             };
             a[key] = json!(target.path);
-            if let Some(d) = &target.stage {
-                a["_stage"]["writeback"] = json!(
-                    d.path()
-                        .join(target.path.file_name().context("missing output name")?)
-                );
-            }
+            a["_stage"]["writeback"] = json!(target.staged_path()?);
             w.writeback = Some(target);
-        }
-        if (w.sequence || name == "export_sprite_sheet")
-            && let Some(source) = a["sprite"]
-                .as_str()
-                .map(Path::new)
-                .filter(|p| p.is_absolute())
-        {
-            let source = source.canonicalize().unwrap_or_else(|_| source.to_owned());
-            for output in &w.outputs {
-                distinct(&source, &output.path)?;
-            }
-            w.protected.push(source);
         }
         Ok(w)
     }
@@ -320,36 +321,29 @@ impl Writes {
     }
 
     pub fn published_revision(&mut self) -> Result<String> {
-        let target = self
-            .outputs
-            .first_mut()
-            .context("missing document output")?;
+        let target = self.outputs.pop().context("missing document output")?;
         // Dropping a staging hard link changes ctime. Keep the directory lock.
-        drop(target.stage.take());
+        drop(target.stage);
         Ok(stamp(&target.path)?
             .context("Published file disappeared")?
             .revision())
     }
 
-    // Check named destinations before creating a tab or writing a non-staged
-    // output. Numbered exports also need a check of the actual product names.
-    pub fn protect_open(&mut self, name: &str, args: &Value, tabs: &Value) -> Result<()> {
-        let binding = self.live
-            && (name == "set_sprite_properties" || (name == "save_sprite" && !self.sequence));
+    fn collect_open(&mut self, tabs: &Value, binding: Option<&Value>) -> Result<()> {
         for tab in tabs.as_array().context("missing open documents")? {
             let file = Path::new(tab["filename"].as_str().context("missing filename")?);
             if !file.is_absolute() {
                 continue;
             }
-            let owner = match &args["sprite"] {
+            let owner = binding.filter(|args| match &args["sprite"] {
                 Value::Null => tab["active"] == true,
                 Value::Number(_) => tab["id"] == args["sprite"],
                 Value::String(s) => {
                     Path::new(s) == file || file.file_name().is_some_and(|f| f == s.as_str())
                 }
                 _ => false,
-            };
-            if binding && owner {
+            });
+            if let Some(args) = owner {
                 if let Some(dest) = args["file"].as_str().map(Path::new)
                     && dest != file
                     && aliases(dest, file)
@@ -357,23 +351,42 @@ impl Writes {
                     anyhow::bail!("Output aliases an open sprite: {}", dest.display());
                 }
             } else {
-                self.protected
-                    .push(file.canonicalize().unwrap_or_else(|_| file.to_owned()));
+                self.protected.push(resolved(file));
             }
-        }
-        for output in &self.outputs {
-            self.check_open(&output.path)?;
-        }
-        if let Some(target) = &self.writeback {
-            self.check_open(&target.path)?;
-        }
-        if let Some(file) = args["filename"].as_str() {
-            self.check_open(Path::new(file))?;
         }
         Ok(())
     }
 
-    fn check_open(&self, dest: &Path) -> Result<()> {
+    pub fn check_new_outputs(tabs: &Value, paths: &[&Path]) -> Result<()> {
+        let mut guard = Self::default();
+        guard.collect_open(tabs, None)?;
+        for path in paths {
+            guard.check_destination(&resolved(path))?;
+        }
+        Ok(())
+    }
+
+    // Check named destinations before dispatch and actual products before publication.
+    pub fn protect_open(&mut self, name: &str, args: &Value, tabs: &Value) -> Result<()> {
+        let binding = self.live
+            && (name == "set_sprite_properties" || (name == "save_sprite" && !self.sequence));
+        self.collect_open(tabs, binding.then_some(args))?;
+        for output in &self.outputs {
+            self.check_destination(&output.path)?;
+        }
+        if let Some(target) = &self.writeback {
+            self.check_destination(&target.path)?;
+        }
+        if let Some(file) = args["filename"].as_str() {
+            self.check_destination(Path::new(file))?;
+        }
+        Ok(())
+    }
+
+    fn check_destination(&self, dest: &Path) -> Result<()> {
+        if let Some(source) = &self.source {
+            distinct(source, dest)?;
+        }
         ensure!(
             !self.protected.iter().any(|p| aliases(dest, p)),
             "Output belongs to an open sprite: {}",
@@ -397,15 +410,9 @@ impl Writes {
                 },
                 self.sequence,
             )?;
-            if self.sequence {
-                for item in &items {
-                    self.check_open(&item.dest)?;
-                }
-            }
             if matches!(name, "save_sprite" | "export") {
                 if name == "save_sprite"
                     && self.sequence
-                    && !items.is_empty()
                     && !items.iter().any(|p| p.dest == target.path)
                 {
                     response["result"]
@@ -413,11 +420,8 @@ impl Writes {
                         .context("missing save result")?
                         .remove("saved");
                 }
-                response["result"]["files"] = if target.stage.is_some() {
-                    json!(items.iter().map(|p| &p.dest).collect::<Vec<_>>())
-                } else {
-                    json!([target.path])
-                };
+                response["result"]["files"] =
+                    json!(items.iter().map(|p| &p.dest).collect::<Vec<_>>());
             }
             products.extend(items);
         }
@@ -436,9 +440,63 @@ impl Writes {
                 }
             }
         }
+        for item in &products {
+            self.check_destination(&item.dest)?;
+        }
         publish(&mut products)?;
         Ok(response)
     }
+}
+
+#[test]
+fn hold_directory_lock_until_live_acknowledgement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("doc.png");
+    let mut args = json!({"file":file});
+    let mut writes = Writes::begin("save_sprite", &mut args, true, false)?;
+    fs::write(args["_stage"]["file"].as_str().unwrap(), b"pixels")?;
+    writes.verify("save_sprite", json!({"result":{}}))?;
+    assert_eq!(writes.published_revision()?, input_revision(&file).unwrap());
+    let another = || Writes::begin("save_palette", &mut json!({"file":file}), false, false);
+    assert!(another().is_err());
+    drop(writes);
+    another()?;
+    Ok(())
+}
+
+#[test]
+fn reject_late_source_alias_for_single_exports() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("art.png");
+    fs::write(&source, b"original")?;
+    for (name, field, action) in [
+        ("save_palette", "file", ""),
+        ("select", "file", "save"),
+        ("clipboard", "out", "get_image"),
+    ] {
+        let dest = dir.path().join(format!("{name}.png"));
+        let mut args = json!({"sprite":source, "action":action, (field):dest});
+        let writes = Writes::begin(name, &mut args, false, false)?;
+        let stage = Path::new(args["_stage"][field].as_str().unwrap());
+        assert_ne!(stage, dest);
+        fs::write(stage, b"output")?;
+        fs::hard_link(&source, &dest)?;
+        let err = writes.verify(name, json!({})).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+        assert_eq!(fs::read(&dest)?, b"original");
+    }
+    Ok(())
+}
+
+#[test]
+fn protect_moved_tab_through_directory_alias() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link)?;
+    let tabs = json!([{"filename":dir.path().join("moved.png")}]);
+    let err = Writes::check_new_outputs(&tabs, &[&link.join("moved.png")]).unwrap_err();
+    assert!(err.to_string().contains("open sprite"));
+    Writes::check_new_outputs(&tabs, &[&link.join("new.png")])
 }
 
 #[test]

@@ -67,7 +67,7 @@ The server bundles six workflows. Each skill guides a sequence of calls and adds
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Upgrading to 0.7.6.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+**Upgrading to 0.7.7.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
 
 **Editing scope.** Live inspections restore the active tab, layer and frame even on failure. Use a unique layer path or index if names repeat. Drawing and clearing respect parent locks. Clearing with `useSelection=true` requires a selection. Use one frame selector per deletion and list each frame once. Moving a single-frame tag's frame moves the tag and its metadata too.
 
@@ -75,11 +75,11 @@ For live editing, call `prepare_editor` (`kind=install_bridge`) and start Asepri
 
 **Saving files.** The server verifies on-disk changes before reporting a save or closing a tab with `save=true`. Save new tabs to a named file first. Cooperating servers lock the output directory during writes and batch edits. If it is busy, wait for the other operation to finish and recheck the file. Manual edits, raw scripts and other programs can still write independently.
 
-Image sequences and sprite sheets render to temporary directories. The server checks destinations before replacing files and attempts to restore previous files if publication fails. A crash can still interrupt a multi-file write. Use distinct files for the sheet image and JSON. For `filenameFormat`, keep the directory fixed and put frame placeholders in the filename. Batch sheet imports require `saveAs`.
+The server stages images, sprite sheets, palettes, selection masks and clipboard images in temporary directories. Export paths must differ from the source and from documents open in the connected editor. This includes hard links and each numbered output. GIF, Paper2D and snapshot exports require new files. Other exports may replace unrelated files. The server checks destinations before replacing files and attempts to restore previous files if publication fails. A crash can still interrupt a multi-file write. Use distinct files for the sheet image and JSON. For `filenameFormat`, keep the directory fixed and put frame placeholders in the filename. Batch sheet imports require `saveAs`.
 
 Live saves render a copy first. Only after publication does Aseprite mark the document saved, using a second private save. This requires extra temporary space. If the document changes between these steps, the server reports that the files were written and leaves the newer edits unsaved.
 
-### Editing safeguards in 0.7.6
+### Editing safeguards in 0.7.7
 
 - Save editable artwork as `.aseprite` or `.ase`. Plain single-frame PNGs with one visible, opaque layer still support pixel edits. If a save would flatten layers or discard editable data, save to a new native file. To flatten intentionally, use `export_assets` or `save_sprite` with `copy=true` and a different path. A failed `close_sprite(save=true)` leaves the document open.
 - While the bridge is connected, batch writes cannot replace an open document. Offline batch processes cannot see editor tabs. Live saves check the disk version recorded when MCP opened or last saved the file. If that version is unknown (for example, a tab opened manually), changed or missing, save to a new `.aseprite` path and compare both versions. These checks use file identity, size and timestamps. They do not lock out other applications.

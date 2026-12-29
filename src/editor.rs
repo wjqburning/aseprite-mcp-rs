@@ -141,6 +141,18 @@ impl Editor {
             }
         }
     }
+    // Create-only writers already reject existing files atomically. An open
+    // tab can still own a path that was moved or deleted outside Aseprite.
+    pub async fn check_new_outputs(&self, mode: &str, paths: &[&Path]) -> Result<()> {
+        if mode == "live" || self.live.connected() {
+            let tabs = self
+                .invoke("list_sprites", "live", &json!({}), true)
+                .await?;
+            writes::Writes::check_new_outputs(&tabs["result"], paths)?;
+        }
+        Ok(())
+    }
+
     pub async fn call(&self, name: &str, mut a: Value, read_only: bool) -> Result<Reply> {
         match name {
             "api_docs" | "list_preferences" | "list_commands" => {

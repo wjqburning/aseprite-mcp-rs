@@ -73,6 +73,7 @@ impl Editor {
         ensure!(meta.is_object(), "missing snapshot result");
         if let Some(dest) = out {
             check_native(&stage)?;
+            self.check_new_outputs(mode, &[&dest]).await?;
             fs::set_permissions(&stage, fs::Permissions::from_mode(0o600))?;
             fs::hard_link(&stage, &dest)?;
             meta["savedTo"] = json!(dest);
@@ -111,6 +112,7 @@ impl Editor {
         let mut doc = tracks.descriptor(&seq, file, a, size)?;
         fs::write(&data, serde_json::to_vec_pretty(&doc)?)?;
         summary["meta"] = doc["meta"].take();
+        self.check_new_outputs(mode, &[file, &desc]).await?;
         publish(&out, &data, file, &desc)?;
         Ok(text(summary))
     }

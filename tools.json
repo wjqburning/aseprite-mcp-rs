@@ -7475,7 +7475,7 @@
   {
     "name": "export_assets",
     "title": "Export assets",
-    "description": "Write a sprite, animation, palette, selection, clipboard image or sheet to disk. Files may be overwritten. For inline renders use preview. For Paper2D use export_paper2d.",
+    "description": "Write a sprite, animation, palette, selection, clipboard image or sheet to disk. Use paths distinct from the source and open documents, including numbered files. GIF requires a new file. Other exports can replace existing outputs. For inline renders use preview. For Paper2D use export_paper2d.",
     "inputSchema": {
       "type": "object",
       "properties": {

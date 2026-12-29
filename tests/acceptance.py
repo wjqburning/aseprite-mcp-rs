@@ -125,7 +125,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.7.6"
+    assert status["batch"]["runtime"] == "0.7.7"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:
@@ -295,6 +295,59 @@ def output_checks(edit, root):
         fails("distinct", edit, "export_assets", operation=dict(kind="sheet",
             textureFilename=str(first), dataFilename=str(data)))
         assert first.read_bytes() == image
+
+
+def export_collisions(export, source, folder, message):
+    alias = folder / ("alias" + source.suffix)
+    os.link(source, alias)
+    parent = folder / "via-link"
+    parent.symlink_to(folder, target_is_directory=True)
+    before = source.read_bytes()
+    for target in [source, alias, parent / source.name]:
+        for kind, extra in [("palette", {}), ("selection", {"action":"save"}),
+                            ("image", {}), ("clipboard_image", {"action":"get_image"})]:
+            fails(message, export, kind=kind, file=str(target), **extra)
+        for field in ("textureFilename", "dataFilename"):
+            outputs = dict(textureFilename=str(folder / "sheet.png"), dataFilename=str(folder / "sheet.json"))
+            outputs[field] = str(target)
+            fails(message, export, kind="sheet", **outputs)
+        assert source.samefile(alias) and source.read_bytes() == before
+        assert not (folder / "sheet.png").exists() and not (folder / "sheet.json").exists()
+    link = folder / "redirect.png"
+    link.symlink_to(source)
+    fails("invalid output file", export, kind="palette", file=str(link))
+    assert link.is_symlink() and source.read_bytes() == before
+
+
+def batch_export_checks(c, root):
+    for ext in ["png", "aseprite"]:
+        folder = root / ("export-" + ext)
+        folder.mkdir()
+        source = folder / ("art." + ext)
+        c.call("create_sprite", backend="batch", operation=dict(kind="blank", width=4,
+               height=4, file=str(source), background="#ffaa00"))
+
+        def export(**operation):
+            return c.call("export_assets", backend="batch", sprite=str(source), operation=operation)
+
+        export_collisions(export, source, folder, "distinct")
+        before = source.read_bytes()
+        for kind, extra in [("palette", {}), ("selection", {"action":"save"})]:
+            output = folder / (kind + ".png")
+            output.write_bytes(b"previous output")
+            export(kind=kind, file=str(output), **extra)
+            assert output.read_bytes().startswith(b"\x89PNG")
+        assert source.read_bytes() == before
+    frames = root / "frames-source.aseprite"
+    c.call("create_sprite", backend="batch", operation=dict(kind="blank", width=4,
+           height=4, frames=2, file=str(frames), background="#ffaa00"))
+    before = frames.read_bytes()
+    os.link(frames, root / "collision2.png")
+    fails("distinct", c.call, "export_assets", backend="batch", sprite=str(frames),
+          operation=dict(kind="image", file=str(root / "collision.png")))
+    assert not (root / "collision1.png").exists()
+    assert (root / "collision2.png").samefile(frames) and frames.read_bytes() == before
+    print("Batch export sources, aliases, numbered collisions and independent outputs passed")
 
 
 def document_checks(c, root):
@@ -1319,6 +1372,40 @@ def live_creation_checks(live, root):
     print("Live creation rollback, rename failure and independent sheet import passed")
 
 
+def live_export_checks(c, live, root):
+    folder = root / "live-exports"
+    folder.mkdir()
+    source = folder / "art.aseprite"
+    sid = live("create_sprite", operation=dict(kind="blank", width=4, height=4,
+               file=str(source), background="#ffaa00"))["id"]
+
+    def export(**operation):
+        return live("export_assets", sprite=sid, operation=operation)
+
+    try:
+        live("draw", sprite=sid, operation=dict(kind="pixels", pixels=[dict(x=0,y=0,color="#ff0000")]))
+        live("set_selection", sprite=sid, action="rect", rect=bounds(0,0))
+        export_collisions(export, source, folder, "open sprite")
+        for kind, extra in [("selection", {"action":"save"}), ("palette", {})]:
+            output = folder / (kind + ".png")
+            export(kind=kind, file=str(output), **extra)
+            assert output.read_bytes().startswith(b"\x89PNG")
+        mask = folder / "mask.msk"
+        export(kind="selection", action="save", file=str(mask))
+        assert mask.stat().st_size > 0
+        pixels = dict(kind="pixels", format="hex", rect=bounds(0,0,2,1))
+        assert c.call("inspect_sprite", backend="batch", sprite=str(folder / "selection.png"),
+                      operation=pixels)["rows"] == [["#ffffffff", None]]
+        assert live("inspect_sprite", sprite=sid, operation=pixels)["rows"] == [["#ff0000ff","#ffaa00ff"]]
+        assert live("inspect_sprite", sprite=sid, operation=dict(kind="info"))["modified"]
+        source.unlink()
+        fails("open sprite", live, "manage_snapshots", sprite=sid, action="create", file=str(source))
+        assert not source.exists()
+    finally:
+        live("close_sprite", sprite=sid, discardChanges=True)
+    print("Live palette, mask, open document and unsaved pixel protection passed")
+
+
 def live_document_checks(c, live, root):
     png = root / "live-flat.png"
     sid = live("create_sprite", operation=dict(kind="blank", file=str(png),
@@ -1390,6 +1477,7 @@ def live_checks(c, root, baseline=()):
     assert live("inspect_editor", operation=dict(kind="state"))["ui"]
     assert live("inspect_editor", operation=dict(kind="sprites")) == list(baseline), "unexpected editor documents"
     live_creation_checks(live, root)
+    live_export_checks(c, live, root)
     live_document_checks(c, live, root)
     live_edit_guards(live, root)
     live_scope_checks(live, root, baseline)
@@ -1541,6 +1629,7 @@ def main():
                 assert (install / file).read_bytes() == (ROOT / "extension" / file).read_bytes()
             batch_checks(c, root)
             integrity_checks(c, root, binary)
+            batch_export_checks(c, root)
             document_checks(c, root)
             scope_checks(c, root)
             palette_checks(c, root)

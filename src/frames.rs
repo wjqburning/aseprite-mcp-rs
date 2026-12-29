@@ -161,7 +161,13 @@ impl Editor {
             "analyze_sprite" | "extract_palette" => analyze(&images[0], s.frames[0], name, a),
             "compare_frames" => compare(&s, &images, scale),
             "validate_animation" => validate(&s, &images, a),
-            "preview_animation" => crate::animation::encode(&s, &images, scale, a["file"].as_str()),
+            "preview_animation" => {
+                let path = a["file"].as_str();
+                if let Some(file) = path {
+                    self.check_new_outputs(mode, &[Path::new(file)]).await?;
+                }
+                crate::animation::encode(&s, &images, scale, path)
+            }
             _ => anyhow::bail!("unknown frame operation"),
         }
     }
