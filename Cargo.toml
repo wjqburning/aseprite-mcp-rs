@@ -1,0 +1,24 @@
+[package]
+name = "aseprite-mcp-rs"
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
+gif = "0.14"
+image = { version = "0.25", default-features = false, features = ["png"] }
+jsonschema = { version = "0.67", default-features = false }
+libc = "0.2"
+rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros","net","process","rt-multi-thread","signal","time","io-util","sync"] }
+tokio-tungstenite = "0.28"
+
+[profile.release]
+strip = true
+opt-level = "s"
