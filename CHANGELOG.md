@@ -1,0 +1,20 @@
+# Changelog
+
+## Unreleased
+
+- Added native package builds and protocol checks for Apple Silicon, Intel Macs and Linux x86-64. Published releases can receive verified archives and SHA-256 checksums.
+- Added client setup examples, a sample animation and contribution guidelines.
+- Isolated batch test profiles and clarified the lifetime of application preferences.
+
+## [0.7.9](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.7.9)
+
+- Limited the wait for Aseprite to exit after publishing a script response.
+- Added shorter default timeouts for empty CLI calls, `--help` and `--version`.
+- Kept 42 tool names, six skills and compatibility with Bridge 0.2.0.
+
+## [0.7.8](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.7.8)
+
+- Strengthened document identity checks, scoped edits and export protection.
+- Preserved open tabs during exports and copying between documents.
+
+See [the migration table](MIGRATION.md) for tool names used before 0.7.

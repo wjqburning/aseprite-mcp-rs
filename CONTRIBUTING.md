@@ -1,0 +1,24 @@
+# Contributing to aseprite-mcp-rs
+
+Use [Issues](https://github.com/wjqburning/aseprite-mcp-rs/issues) for bugs and proposals. Search for an existing report first. For security concerns, see [SECURITY.md](SECURITY.md). Follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Development
+
+1. Create a topic branch from `main`. Use stable Rust with Cargo, rustfmt and Clippy, plus Python 3.9 or newer.
+2. Keep one change per pull request. Update the relevant tests and both languages of the affected docs. Preserve original attribution when changing bundled material.
+3. Run the [Rust checks](docs/testing.md#rust-checks) and the following editor-free checks from the repository root.
+
+```sh
+cargo build --release --locked
+python3 -B tests/batch_process.py
+python3 -B tests/skills.py
+bash scripts/package.sh
+```
+
+Changes to the tool catalog, Lua runtime or bridge also need [editor checks](docs/testing.md#batch-and-live-editing). Use disposable artwork. Report which platforms, versions and backends you tested, along with anything you could not verify.
+
+## Packaging
+
+CI builds native packages for the [listed targets](docs/clients.md#platforms). Use **Run workflow** on [CI](https://github.com/wjqburning/aseprite-mcp-rs/actions/workflows/ci.yml) to inspect artifacts without publishing. The local package command above writes a tarball and SHA-256 file to `target/packages/` and exercises the extracted server.
+
+Only publication of a GitHub Release with a tag matching `v<package version>` triggers asset uploads. All targets must pass first. The workflow does not create tags or releases, overwrite existing assets, or distribute Aseprite.

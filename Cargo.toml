@@ -2,6 +2,11 @@
 name = "aseprite-mcp-rs"
 version = "0.7.9"
 edition = "2024"
+description = "Local MCP server for Aseprite with live pixel editing, batch animation tools, and Unreal Paper2D export"
+repository = "https://github.com/wjqburning/aseprite-mcp-rs"
+readme = "README.md"
+keywords = ["aseprite", "mcp", "pixel-art", "animation", "paper2d"]
+categories = ["graphics", "game-development", "command-line-utilities"]
 license = "MIT"
 
 [dependencies]

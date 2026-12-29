@@ -20,6 +20,8 @@ For live editing, call `prepare_editor` (`kind=install_bridge`) and start Asepri
 
 **Use trusted clients only.** The server can run Lua and editor commands, access local files, and use the clipboard. The working directory provides no sandbox. Before loading code, the loopback bridge checks the host and origin and exchanges one-time proofs through a private file in the extension directory. The directory must belong to you and deny group and other writes. Processes with access to your account remain trusted. For file-only work, set `ASEPRITE_MCP_PORT=0`.
 
+**Application preferences.** Read the current setting with `inspect_editor` first. To keep a change across sessions, use `set_preference` with `backend=live` and quit the editor normally. A batch process discards application preferences on exit.
+
 ## Environment variables
 
 | Variable | Default and behavior |

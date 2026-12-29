@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an improvement to an Aseprite workflow.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to create?
+      description: Describe the task and where the current tools fall short.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Include an example input and expected result. Mention whether you need batch, live or both.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current workaround or alternatives

@@ -13,7 +13,7 @@ def exercise(root, case, worker, count):
     folder.mkdir()
     durations = []
     failures = []
-    with session(SERVER, folder, False, {"ASEPRITE_USER_DIR": str(folder / "config")}) as c:
+    with session(SERVER, folder, False) as c:
         if case == "tile":
             tile_checks(c, folder)
         for i in range(count):

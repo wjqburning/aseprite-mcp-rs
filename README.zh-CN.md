@@ -2,13 +2,22 @@
 
 [English](README.md) · **简体中文**
 
+[![CI](https://github.com/wjqburning/aseprite-mcp-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wjqburning/aseprite-mcp-rs/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/wjqburning/aseprite-mcp-rs)](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest)
+[![Rust 2024](https://img.shields.io/badge/Rust-2024-b7410e)](Cargo.toml)
+[![MIT](https://img.shields.io/badge/license-MIT-318354)](LICENSE)
+
 通过 [MCP](https://modelcontextprotocol.io/) 客户端在 Aseprite 中编辑像素画。你可以处理磁盘文件或打开的画布，比较动画帧、预览 GIF，也可以为 Unreal Paper2D 导出精灵图集。
 
 Rust 服务将 **42 个工具** 和 **6 个 Agent 技能** 打包为一个可执行文件。Aseprite 需单独安装。
 
+![用 Aseprite MCP 制作和导出的小狐狸月夜穿林动画](docs/assets/moonrun.gif)
+
+[下载 24 帧动画原稿](docs/assets/moonrun.aseprite) · [试试导出 GIF](docs/examples.zh-CN.md#moonrun)
+
 ## 快速上手
 
-**1. 构建服务**。使用稳定版 Rust 和 Cargo。
+**1. 安装服务**。先查看[平台支持和预编译包](docs/clients.zh-CN.md#平台支持)。没有对应安装包时，可在支持的平台上使用稳定版 Rust 和 Cargo 编译。
 
 ```sh
 git clone https://github.com/wjqburning/aseprite-mcp-rs.git
@@ -16,7 +25,7 @@ cd aseprite-mcp-rs
 cargo build --release --locked
 ```
 
-**2. 连接客户端**。在 MCP 客户端中选择 stdio，填写可执行文件的绝对路径，无需启动参数。使用 `mcpServers` 配置的客户端可替换下方路径。
+**2. 连接客户端**。参照 [Codex、Claude Code、Claude Desktop 和 Antigravity 配置示例](docs/clients.zh-CN.md)接入 stdio。使用 `mcpServers` 的客户端可替换下方绝对路径。
 
 ```json
 {
@@ -55,6 +64,7 @@ cargo build --release --locked
 - [配置与编辑指南](docs/guide.zh-CN.md) · [Agent 技能](docs/guide.zh-CN.md#agent-技能) · [文件保护](docs/guide.zh-CN.md#保存与导出)
 - [调用示例](docs/examples.zh-CN.md) · [动画与快照](docs/examples.zh-CN.md#动画编辑与快照) · [Unreal Paper2D](docs/examples.zh-CN.md#export_paper2d)
 - [工具参数](tools.json) · [从 0.6 迁移](MIGRATION.md) · [测试说明](docs/testing.zh-CN.md)
+- [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
 
 在 macOS 上使用 Aseprite 1.3.18.7 和服务端 v0.7.9 实测，**42 个工具均已成功调用**，其中 `set_preference` 和 `write_clipboard` 单独验证。
 

@@ -7,6 +7,14 @@ Run each pair of examples in order. The first pair uses `example.aseprite` and t
 1. [Draw a pixel](#draw-and-read-a-pixel) → [Compare frames and export a GIF](#batch-edits-and-animation-checks)
 2. [Edit a walk cycle](#animation-editing-and-snapshots) → [Export to Unreal Engine](#animation-events-and-unreal-engine-export)
 
+## Moonrun
+
+Copy [moonrun.aseprite](assets/moonrun.aseprite) to an empty working directory. The fox runs for 24 frames at 80 ms per frame. Pass the following as `tools/call` parameters to export the README animation at 4× scale. Choose a new filename for each export.
+
+```json
+{"name":"export_assets","arguments":{"backend":"batch","sprite":"moonrun.aseprite","operation":{"kind":"gif","tag":"moonrun","scale":4,"file":"moonrun.gif"}}}
+```
+
 ## Draw and read a pixel
 
 [tools.json](../tools.json) defines the tool names and arguments. Write a point as `{"x":1,"y":2}` and a pixel as `{"x":1,"y":2,"color":"#ff0044"}`. The top-left pixel is `(0,0)`. Frames and layers start at **1**.

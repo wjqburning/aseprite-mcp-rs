@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from acceptance import SERVER, TIMEOUTS, RPC_MARGIN, read_rpc_line, session
 
@@ -22,6 +23,10 @@ with Path("children").open("a") as f:
     print(os.getpid(), file=f)
 assert sys.argv[1] == "-b"
 if "--script" not in sys.argv:
+    if mode == "profile":
+        assert os.environ["ASEPRITE_USER_FOLDER"] == os.environ["ASEPRITE_USER_DIR"]
+        print(os.environ["ASEPRITE_USER_FOLDER"])
+        sys.exit(0)
     if mode == "cli_hang":
         time.sleep(15)
     if mode == "cli_slow":
@@ -113,6 +118,18 @@ class BatchProcess(unittest.TestCase):
             self.assertEqual(len(children), len(before) + 1, "unexpected retry")
             with self.assertRaises(ProcessLookupError):
                 os.kill(int(children[-1]), 0)  # Exited and reaped before the RPC returned.
+
+    def test_batch_profiles_are_private_and_removed(self):
+        with patch.dict(os.environ, ASEPRITE_USER_DIR="/unused", ASEPRITE_USER_FOLDER="/unused"):
+            with self.server() as first, self.server() as second:
+                profiles = [Path(self.call(c, "profile", "run_cli", args=[])["stdout"].strip())
+                            for c in (first, second)]
+                self.assertNotEqual(*profiles)
+                for profile in profiles:
+                    self.assertEqual(profile.parent, self.folder)
+                    self.assertTrue(profile.is_dir())
+            for profile in profiles:
+                self.assertFalse(profile.exists())
 
     def test_exit_timeout_preserves_target_and_releases_lock(self):
         target = self.folder / "existing.png"

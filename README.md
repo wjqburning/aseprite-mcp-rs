@@ -2,13 +2,22 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
+[![CI](https://github.com/wjqburning/aseprite-mcp-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wjqburning/aseprite-mcp-rs/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/wjqburning/aseprite-mcp-rs)](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest)
+[![Rust 2024](https://img.shields.io/badge/Rust-2024-b7410e)](Cargo.toml)
+[![MIT](https://img.shields.io/badge/license-MIT-318354)](LICENSE)
+
 Edit pixel art in Aseprite from an [MCP](https://modelcontextprotocol.io/) client. Work on a file or an open canvas, compare animation frames, preview a GIF, or export a sprite sheet for Unreal Paper2D.
 
 The Rust server bundles **42 tools** and **6 agent skills** in one executable. Install Aseprite separately.
 
+![A fox running through a moonlit forest, animated and exported with Aseprite MCP](docs/assets/moonrun.gif)
+
+[Open the 24-frame sprite](docs/assets/moonrun.aseprite) · [Try the GIF export](docs/examples.md#moonrun)
+
 ## Quick start
 
-**1. Build** with stable Rust and Cargo.
+**1. Install** a [package for your platform](docs/clients.md#platforms) when available, or build with stable Rust and Cargo.
 
 ```sh
 git clone https://github.com/wjqburning/aseprite-mcp-rs.git
@@ -16,7 +25,7 @@ cd aseprite-mcp-rs
 cargo build --release --locked
 ```
 
-**2. Connect** your MCP client over stdio. Use the absolute path to the binary with no arguments. For clients that use `mcpServers`, replace the path below.
+**2. Connect** over stdio. Follow the [Codex, Claude Code, Claude Desktop or Antigravity instructions](docs/clients.md). For clients using `mcpServers`, replace the absolute path below.
 
 ```json
 {
@@ -55,6 +64,7 @@ For live editing, call `prepare_editor` with `{"operation":{"kind":"launch"}}` t
 - [Setup and editing guide](docs/guide.md) · [Agent skills](docs/guide.md#agent-skills) · [File safety](docs/guide.md#saving-and-exporting)
 - [Examples](docs/examples.md) · [Animation and snapshots](docs/examples.md#animation-editing-and-snapshots) · [Unreal Paper2D](docs/examples.md#export_paper2d)
 - [Tool schemas](tools.json) · [Migration from 0.6](MIGRATION.md) · [Tests](docs/testing.md)
+- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 **Tested on macOS** with Aseprite 1.3.18.7 and server v0.7.9. All 42 tools were called successfully, including separate checks for `set_preference` and `write_clipboard`.
 

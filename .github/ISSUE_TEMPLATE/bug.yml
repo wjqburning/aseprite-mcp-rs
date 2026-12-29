@@ -1,0 +1,38 @@
+name: Bug report
+description: Report unexpected behavior with a minimal reproduction.
+body:
+  - type: markdown
+    attributes:
+      value: Use a disposable sprite. Remove private paths, artwork, clipboard data and credentials. For security reports, see [SECURITY.md](https://github.com/wjqburning/aseprite-mcp-rs/blob/main/SECURITY.md).
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include OS and architecture, client, MCP server, Aseprite and bridge versions. Mention any launcher such as mcp-lazy.
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      options:
+        - batch
+        - live
+        - auto
+        - Startup or unknown
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the tool name and sanitized arguments if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: Describe any changes to files or open tabs and include the exact error message.
+    validations:
+      required: true

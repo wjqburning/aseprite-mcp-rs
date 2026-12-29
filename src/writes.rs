@@ -614,8 +614,11 @@ fn reject_changes_during_render() -> Result<()> {
         let w = Writes::begin("draw", &mut args, false, false)?;
         fs::write(args["_stage"]["writeback"].as_str().unwrap(), b"render")?;
         fs::write(&file, b"external")?;
-        let err = w.verify("draw", json!({"saved":[file]})).unwrap_err();
-        assert!(err.to_string().contains("changed on disk"));
+        // Echo the path sent to the editor, including resolved parent symlinks.
+        let err = w
+            .verify("draw", json!({"saved":[args["sprite"]]}))
+            .unwrap_err();
+        assert!(err.to_string().contains("changed on disk"), "{err:#}");
         assert_eq!(fs::read(&file)?, b"external");
     }
     Ok(())

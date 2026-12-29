@@ -21,12 +21,16 @@ Run these checks from the repository root. The final command requires an install
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
+(
+  profile=$(mktemp -d) || exit 1
+  trap 'rm -rf "$profile"' EXIT
+  ASEPRITE_USER_DIR="$profile" ASEPRITE_USER_FOLDER="$profile" ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
+)
 ```
 
 ## Batch and live editing
 
-Build the executable first with `cargo build --release --locked`.
+Build the executable first with `cargo build --release --locked`. Each Python batch client gets its own temporary directory for both bridge installation (`ASEPRITE_USER_DIR`) and editor settings (`ASEPRITE_USER_FOLDER`). Live tests use the connected editor's profile. Neither method isolates the OS clipboard. Run clipboard write checks only in a disposable desktop session.
 
 The end-to-end tests use the Python 3 standard library to communicate with the release binary over MCP. Batch tests use temporary files and a separate extension directory. For live tests, open a dedicated Aseprite window with the matching extension and close all documents. Leave the window untouched during the test. The script creates and closes test canvases, exercises undo, redo, selection moves, linked cels, events, and previews, then reconnects several times to read an unsaved pixel. It leaves the editor open with no documents.
 

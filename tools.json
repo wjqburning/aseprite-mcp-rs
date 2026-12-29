@@ -1032,7 +1032,7 @@
   {
     "name": "set_preference",
     "title": "Set preference",
-    "description": "Set one application, document or tool preference. This can persist across sessions. Read it first through inspect_editor.",
+    "description": "Set one application, document or tool preference. Read it first with inspect_editor. Use live for persistent application preferences. Batch changes to application preferences end with the process.",
     "inputSchema": {
       "type": "object",
       "properties": {

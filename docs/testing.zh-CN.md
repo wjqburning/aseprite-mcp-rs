@@ -21,12 +21,16 @@
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
+(
+  profile=$(mktemp -d) || exit 1
+  trap 'rm -rf "$profile"' EXIT
+  ASEPRITE_USER_DIR="$profile" ASEPRITE_USER_FOLDER="$profile" ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
+)
 ```
 
 ## 批处理与实时编辑
 
-先运行 `cargo build --release --locked` 构建可执行文件。
+先运行 `cargo build --release --locked` 构建可执行文件。每个 Python 批处理测试客户端使用独立临时目录，同时隔离桥接扩展安装位置（`ASEPRITE_USER_DIR`）和编辑器偏好（`ASEPRITE_USER_FOLDER`）。实时测试使用已连接编辑器的配置。两种模式都无法隔离系统剪贴板，剪贴板写入测试仅应在可丢弃的独立桌面会话中执行。
 
 端到端测试用 Python 3 标准库直接与编译产物进行 MCP 通信。批处理使用临时文件夹和独立扩展安装目录。实时测试需打开已安装匹配扩展的 Aseprite，关闭全部文档并保留空窗口。测试期间不要操作该窗口。脚本会创建并关闭测试画布，验证真实撤销、重做、选区移动、关联帧、事件和预览，再多次重连并读回未保存的像素。末尾会保留空窗口。
 

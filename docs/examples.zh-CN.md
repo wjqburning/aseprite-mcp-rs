@@ -7,6 +7,14 @@
 1. [绘制像素](#绘制并读回一个像素) → [比较帧并导出 GIF](#批量编辑与动画检查)
 2. [制作行走动画](#动画编辑与快照) → [导出到 Unreal Engine](#动画事件与-unreal-engine-导出)
 
+## Moonrun
+
+把 [moonrun.aseprite](assets/moonrun.aseprite) 复制到空工作目录。小狐狸的奔跑动画共 24 帧，每帧 80 毫秒。将以下参数传给 `tools/call`，按 4 倍尺寸导出首页 GIF。再次导出时请换一个新文件名。
+
+```json
+{"name":"export_assets","arguments":{"backend":"batch","sprite":"moonrun.aseprite","operation":{"kind":"gif","tag":"moonrun","scale":4,"file":"moonrun.gif"}}}
+```
+
 ## 绘制并读回一个像素
 
 [tools.json](../tools.json) 定义了工具名与参数。坐标写成 `{"x":1,"y":2}`，像素写成 `{"x":1,"y":2,"color":"#ff0044"}`。左上角像素为 `(0,0)`，帧和图层索引从 **1** 开始。

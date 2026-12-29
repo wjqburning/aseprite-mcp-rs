@@ -2,7 +2,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -151,11 +151,15 @@ class Client:
 
 @contextmanager
 def session(binary, folder, live, env=None, *, discover=False):
-    c = Client(binary, folder, live, env, discover=discover)
-    try:
+    with ExitStack() as stack:
+        # Concurrent batch clients can share artwork, but never editor settings.
+        settings = dict(env or {}, ASEPRITE_MCP_WORKDIR=str(folder.resolve()))
+        if not live:
+            profile = stack.enter_context(tempfile.TemporaryDirectory(dir=folder.resolve()))
+            settings.update(ASEPRITE_USER_DIR=profile, ASEPRITE_USER_FOLDER=profile)
+        c = Client(binary, folder, live, settings, discover=discover)
+        stack.callback(c.close)
         yield c
-    finally:
-        c.close()
 
 
 def xy(x, y):
@@ -1894,13 +1898,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ase-acceptance-") as tmp:
         # Aseprite resolves relative output paths from the physical working directory.
         root = Path(tmp).resolve(strict=True)
-        with session(binary, root, False, {"ASEPRITE_USER_DIR": str(root / "config")}) as c:
+        with session(binary, root, False) as c:
             assert set(c.catalog) == expected | ({"mcp_lazy_lifetime"} if opts.lazy else set())
             assert c.info["serverInfo"]["name"] == "aseprite-mcp-rs"
             if opts.lazy:
                 assert "not running" in c.call("mcp_lazy_lifetime", action="status")
             install = Path(c.call("prepare_editor", operation=dict(kind="install_bridge"))["installedTo"])
             assert install.is_relative_to(root)
+            profile = c.call("run_lua", backend="batch", code="return app.fs.userConfigPath", mutates=False)
+            assert Path(profile).samefile(install.parent.parent)
             for file in ["package.json", "plugin.lua"]:
                 assert (install / file).read_bytes() == (ROOT / "extension" / file).read_bytes()
             batch_checks(c, root)
