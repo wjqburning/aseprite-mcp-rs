@@ -141,14 +141,18 @@ impl Editor {
             }
         }
     }
+    async fn open_documents(&self) -> Result<Value> {
+        Ok(self
+            .invoke("list_sprites", "live", &json!({"protect":true}), true)
+            .await?["result"]
+            .take())
+    }
+
     // Create-only writers already reject existing files atomically. An open
     // tab can still own a path that was moved or deleted outside Aseprite.
     pub async fn check_new_outputs(&self, mode: &str, paths: &[&Path]) -> Result<()> {
         if mode == "live" || self.live.connected() {
-            let tabs = self
-                .invoke("list_sprites", "live", &json!({}), true)
-                .await?;
-            writes::Writes::check_new_outputs(&tabs["result"], paths)?;
+            writes::Writes::check_new_outputs(&self.open_documents().await?, paths)?;
         }
         Ok(())
     }
@@ -280,18 +284,17 @@ impl Editor {
         let mut writes = writes::Writes::begin(handler, &mut a, mode == "live", read_only)?;
         let check_tabs = writes.has_outputs() || a["filename"].is_string();
         if check_tabs && (mode == "live" || self.live.connected()) {
-            let tabs = self
-                .invoke("list_sprites", "live", &json!({}), true)
-                .await?;
-            writes.protect_open(handler, &a, &tabs["result"])?;
+            writes.protect_open(handler, &a, &self.open_documents().await?)?;
         }
-        let mut reply = self.invoke(handler, mode, &a, read_only).await?;
+        // Export changes files but must treat the source canvas as read-only.
+        let temporary_inputs = read_only
+            || matches!(handler, "export" | "export_sprite_sheet" | "save_palette")
+            || (handler == "select" && a["action"] == "save")
+            || (handler == "save_sprite" && a["copy"] == true);
+        let mut reply = self.invoke(handler, mode, &a, temporary_inputs).await?;
         // The editor may have connected or opened the target while batch rendered.
         if mode == "batch" && check_tabs && self.live.connected() {
-            let tabs = self
-                .invoke("list_sprites", "live", &json!({}), true)
-                .await?;
-            writes.protect_open(handler, &a, &tabs["result"])?;
+            writes.protect_open(handler, &a, &self.open_documents().await?)?;
         }
         let token = reply.as_object_mut().and_then(|o| o.remove("pendingSave"));
         let mut saved = match writes.verify(handler, reply) {
@@ -349,10 +352,12 @@ impl Editor {
             } else {
                 &args["sprite"]
             };
-            if let Some(path) = source.as_str().map(Path::new).filter(|p| p.is_absolute())
-                && let Some(revision) = writes::input_revision(path)
-            {
-                request["input"] = json!({"file":path,"revision":revision});
+            for input in [source, &args["fromSprite"]] {
+                if let Some(file) = input.as_str().filter(|s| Path::new(s).is_absolute())
+                    && let Some(revision) = writes::input_revision(Path::new(file))
+                {
+                    request["inputs"][file] = json!({"file":file,"revision":revision});
+                }
             }
             let limit = if name == "ask_user" {
                 seconds(args, "timeoutSeconds", Duration::from_secs(300))?

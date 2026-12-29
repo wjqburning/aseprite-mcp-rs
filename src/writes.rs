@@ -343,15 +343,20 @@ impl Writes {
                 }
                 _ => false,
             });
-            if let Some(args) = owner {
-                if let Some(dest) = args["file"].as_str().map(Path::new)
-                    && dest != file
-                    && aliases(dest, file)
-                {
-                    anyhow::bail!("Output aliases an open sprite: {}", dest.display());
+            for path in [Some(file), tab["original"].as_str().map(Path::new)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(args) = owner {
+                    if let Some(dest) = args["file"].as_str().map(Path::new)
+                        && dest != path
+                        && aliases(dest, path)
+                    {
+                        anyhow::bail!("Output aliases an open sprite: {}", dest.display());
+                    }
+                } else {
+                    self.protected.push(resolved(path));
                 }
-            } else {
-                self.protected.push(resolved(file));
             }
         }
         Ok(())

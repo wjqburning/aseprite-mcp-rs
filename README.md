@@ -67,7 +67,7 @@ The server bundles six workflows. Each skill guides a sequence of calls and adds
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Upgrading to 0.7.7.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+**Upgrading to 0.7.8.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
 
 **Editing scope.** Live inspections restore the active tab, layer and frame even on failure. Use a unique layer path or index if names repeat. Drawing and clearing respect parent locks. Clearing with `useSelection=true` requires a selection. Use one frame selector per deletion and list each frame once. Moving a single-frame tag's frame moves the tag and its metadata too.
 
@@ -79,7 +79,12 @@ The server stages images, sprite sheets, palettes, selection masks and clipboard
 
 Live saves render a copy first. Only after publication does Aseprite mark the document saved, using a second private save. This requires extra temporary space. If the document changes between these steps, the server reports that the files were written and leaves the newer edits unsaved.
 
-### Editing safeguards in 0.7.7
+### Editing safeguards in 0.7.8
+
+- Renaming a tab keeps the original disk version check until a successful save. Live exports and cross-document copies close only temporary, unchanged inputs.
+- Copying into an occupied cel requires `overwrite=true` and replaces the whole cel. Unlink before editing shared metadata or position. A locked parent protects its children. Unlock the parent first. Remove tilemap references before deleting a tileset.
+- Local selection edits require a selection in the same session. Replacing properties requires `values` (use `{}` to clear). Frame durations range from 1 to 65535 ms. A color fill can grow an existing cel within the canvas. Explicit indexed replacement opacity is absolute.
+- Sheet filters must resolve uniquely. Selecting a group preserves hidden children. Select a hidden child explicitly to include it.
 
 - Save editable artwork as `.aseprite` or `.ase`. Plain single-frame PNGs with one visible, opaque layer still support pixel edits. If a save would flatten layers or discard editable data, save to a new native file. To flatten intentionally, use `export_assets` or `save_sprite` with `copy=true` and a different path. A failed `close_sprite(save=true)` leaves the document open.
 - While the bridge is connected, batch writes cannot replace an open document. Offline batch processes cannot see editor tabs. Live saves check the disk version recorded when MCP opened or last saved the file. If that version is unknown (for example, a tab opened manually), changed or missing, save to a new `.aseprite` path and compare both versions. These checks use file identity, size and timestamps. They do not lock out other applications.

@@ -1415,7 +1415,8 @@
                 },
                 "frameDurationMs": {
                   "type": "integer",
-                  "minimum": 1
+                  "minimum": 1,
+                  "maximum": 65535
                 },
                 "background": {
                   "anyOf": [
@@ -2744,7 +2745,8 @@
                 },
                 "durationMs": {
                   "type": "integer",
-                  "minimum": 1
+                  "minimum": 1,
+                  "maximum": 65535
                 }
               },
               "additionalProperties": false,
@@ -2765,7 +2767,8 @@
                 },
                 "durationMs": {
                   "type": "integer",
-                  "minimum": 1
+                  "minimum": 1,
+                  "maximum": 65535
                 },
                 "frame": {
                   "type": "integer",
@@ -2886,7 +2889,7 @@
           "type": "object",
           "anyOf": [
             {
-              "description": "Changes a cel: position (absolute x/y or relative dx/dy), opacity, z-index, color, data, properties, or moves it to another frame.",
+              "description": "Changes a cel: position (absolute x/y or relative dx/dy), opacity, z-index, color, data, properties, or moves it to another frame. Unlink first for shared fields. Only zIndex and timeline position are independent.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -2970,7 +2973,7 @@
               "x-handler": "update_cel"
             },
             {
-              "description": "Copy a cel's image to a different layer, frame or sprite. Tilemaps must share a tileset. Indexed destinations require matching colors in their palette. Transparency is mapped separately.",
+              "description": "Copy a cel's image to a different layer, frame or sprite. Tilemaps must share a tileset. Indexed destinations require matching colors in their palette. Transparency is mapped separately. An occupied destination requires overwrite=true.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -3027,6 +3030,10 @@
                 },
                 "y": {
                   "type": "integer"
+                },
+                "overwrite": {
+                  "type": "boolean",
+                  "description": "Replace the entire destination cel, including its metadata. Defaults to false."
                 }
               },
               "additionalProperties": false,
@@ -3347,7 +3354,7 @@
               "x-handler": "delete_cel"
             },
             {
-              "description": "Clear or fill unlocked cels. Include all linked frames or unlink first. Pass rect or useSelection=true to limit the edit. Omitting both affects the entire cel.",
+              "description": "Clear or fill unlocked cels. Include all linked frames or unlink first. Pass rect or useSelection=true to limit the edit. Fill grows existing cels within the canvas. With no region, clear the entire cel or fill the canvas.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -4865,7 +4872,7 @@
           "type": "object",
           "anyOf": [
             {
-              "description": "Selection actions include copy, copy_merged, cut, paste (optional x,y), delete, fill, stroke (with color), move_content / move_bounds (dx,dy, wrap), new_sprite, new_layer_via_copy, new_layer_via_cut, crop.",
+              "description": "Selection actions include copy, copy_merged, cut, paste (optional x,y), delete, fill, stroke (with color), move_content / move_bounds (dx,dy, wrap), new_sprite, new_layer_via_copy, new_layer_via_cut, crop. All except paste, copy and copy_merged require a selection.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -6371,7 +6378,7 @@
               "x-handler": "set_sprite_properties"
             },
             {
-              "description": "Edit properties on a sprite, layer, cel, tag, slice, tileset or tile. Use pluginKey for extension properties.",
+              "description": "Edit properties on a sprite, layer, cel, tag, slice, tileset or tile. Use pluginKey for extension properties. Set and replace require values. Pass {} explicitly to clear on replace.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -6470,7 +6477,24 @@
                 "kind",
                 "action"
               ],
-              "x-handler": "properties"
+              "x-handler": "properties",
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "delete"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "keys"
+                ]
+              },
+              "else": {
+                "required": [
+                  "values"
+                ]
+              }
             }
           ]
         }
@@ -6646,7 +6670,7 @@
           "type": "object",
           "anyOf": [
             {
-              "description": "Edit a tileset or its tiles. Tile index 0 is empty. Supply rows and legend or an image file for set_tile.",
+              "description": "Edit a tileset or its tiles. Tile index 0 is empty. Supply rows and legend or an image file for set_tile. Delete only unused tilesets.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -7591,7 +7615,7 @@
               "x-handler": "export"
             },
             {
-              "description": "Export a sprite sheet image and optional JSON data to distinct files. Supports layouts, padding, trimming, extrusion, splitting by layers/tags, tilesets, and listing layers/tags/slices in the JSON.",
+              "description": "Export a sprite sheet image and optional JSON data to distinct files. Supports layouts, padding, trimming, extrusion, splitting by layers/tags, tilesets, and listing layers/tags/slices in the JSON. Use unique tag names and unambiguous layer names or paths.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -7666,10 +7690,12 @@
                   "type": "boolean"
                 },
                 "layer": {
-                  "type": "string"
+                  "type": "string",
+                  "minLength": 1
                 },
                 "tag": {
-                  "type": "string"
+                  "type": "string",
+                  "minLength": 1
                 },
                 "splitLayers": {
                   "type": "boolean"
