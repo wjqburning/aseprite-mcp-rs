@@ -1,0 +1,7 @@
+{
+  "batch_ms": 120000,
+  "simple_cli_ms": 3000,
+  "simple_cli_args": [[], ["--version"], ["--help"]],
+  "live_ms": 55000,
+  "exit_ms": 2000
+}

@@ -10,8 +10,8 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Command,
-    time::{sleep, timeout},
+    process::{Child, Command},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 pub const RUNTIME: &str = include_str!("../lua/runtime.lua");
 const EXTENSION: [(&str, &[u8]); 2] = [
@@ -57,12 +57,32 @@ fn executable(home: &Path) -> Option<PathBuf> {
         .and_then(|p| std::path::absolute(p).ok())
 }
 
+#[derive(serde::Deserialize)]
+struct Timeouts {
+    batch_ms: u64,
+    simple_cli_ms: u64,
+    simple_cli_args: Vec<Vec<String>>,
+    live_ms: u64,
+    exit_ms: u64,
+}
+
+impl Timeouts {
+    fn cli_default(&self, args: &[String]) -> Duration {
+        // Match the entire argument list. Extra flags or files may trigger real work.
+        let ms = if self.simple_cli_args.iter().any(|cmd| cmd == args) {
+            self.batch_ms.min(self.simple_cli_ms)
+        } else {
+            self.batch_ms
+        };
+        Duration::from_millis(ms)
+    }
+}
+
 pub struct Editor {
     exe: Option<PathBuf>,
     work: PathBuf,
     extension: PathBuf,
-    batch_timeout: Duration,
-    live_timeout: Duration,
+    timeouts: Timeouts,
     live: Bridge,
 }
 impl Editor {
@@ -87,21 +107,18 @@ impl Editor {
                 }
             });
         let extension = user.join("extensions/aseprite-mcp-bridge");
+        let mut timeouts: Timeouts = serde_json::from_str(include_str!("../data/timeouts.json"))?;
+        timeouts.batch_ms = setting(
+            "ASEPRITE_MCP_BATCH_TIMEOUT_MS",
+            timeouts.batch_ms,
+            1,
+            3600000,
+        )?;
+        timeouts.live_ms = setting("ASEPRITE_MCP_LIVE_TIMEOUT_MS", timeouts.live_ms, 1, 3600000)?;
         Ok(Self {
             exe: executable(&home),
             work,
-            batch_timeout: Duration::from_millis(setting(
-                "ASEPRITE_MCP_BATCH_TIMEOUT_MS",
-                120000,
-                1,
-                3600000,
-            )?),
-            live_timeout: Duration::from_millis(setting(
-                "ASEPRITE_MCP_LIVE_TIMEOUT_MS",
-                55000,
-                1,
-                3600000,
-            )?),
+            timeouts,
             live: Bridge::new(
                 setting("ASEPRITE_MCP_PORT", 41234, 0, 65535)? as u16,
                 extension.clone(),
@@ -177,10 +194,8 @@ impl Editor {
             }
             "cli" => {
                 let args: Vec<String> = serde_json::from_value(a["args"].take())?;
-                return Ok(text(
-                    self.command(&args, seconds(&a, "timeoutSeconds", self.batch_timeout)?)
-                        .await?,
-                ));
+                let limit = seconds(&a, "timeoutSeconds", self.timeouts.cli_default(&args))?;
+                return Ok(text(self.command(&args, limit, None).await?));
             }
             _ => {}
         }
@@ -364,7 +379,7 @@ impl Editor {
                     .checked_add(Duration::from_secs(15))
                     .context("timeout too large")?
             } else {
-                self.live_timeout
+                Duration::from_millis(self.timeouts.live_ms)
             };
             return self
                 .live
@@ -391,13 +406,25 @@ impl Editor {
             "--script".into(),
             d.join("runner.lua").to_string_lossy().into_owned(),
         ]);
-        let logs = self.command(&params, self.batch_timeout).await?;
+        let response = d.join("response.json");
+        let logs = self
+            .command(
+                &params,
+                Duration::from_millis(self.timeouts.batch_ms),
+                Some(&response),
+            )
+            .await?;
         decode(
-            &fs::read(d.join("response.json"))
+            &fs::read(response)
                 .with_context(|| format!("missing response from Aseprite: {logs}"))?,
         )
     }
-    async fn command(&self, args: &[String], limit: Duration) -> Result<Value> {
+    async fn command(
+        &self,
+        args: &[String],
+        limit: Duration,
+        response: Option<&Path>,
+    ) -> Result<Value> {
         let mut child = Command::new(self.exe.as_ref().context(MISSING)?)
             .current_dir(&self.work)
             .arg("-b")
@@ -407,15 +434,23 @@ impl Editor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let stdout = child.stdout.take().context("missing stdout")?;
-        let stderr = child.stderr.take().context("missing stderr")?;
-        let (status, out, err) = timeout(limit, async {
-            tokio::try_join!(child.wait(), capture(stdout), capture(stderr))
-        })
-        .await
-        .context("Aseprite batch timed out")??;
-        ensure!(status.success(), "Aseprite {status}: {err} {out}");
-        Ok(json!({"exitCode":0,"stdout":out.trim(),"stderr":err.trim()}))
+        let result = monitor_batch(
+            &mut child,
+            response,
+            limit,
+            Duration::from_millis(self.timeouts.exit_ms),
+        )
+        .await;
+        if let Err(error) = &result
+            && child.try_wait()?.is_none()
+        {
+            // Reap this invocation before the caller drops its staging directory.
+            child
+                .kill()
+                .await
+                .with_context(|| format!("{error:#}; failed to reap Aseprite"))?;
+        }
+        result
     }
     async fn launch(&self, a: &Value) -> Result<Reply> {
         if self.live.connected() {
@@ -477,6 +512,57 @@ impl Editor {
         Ok(text(v))
     }
 }
+async fn monitor_batch(
+    child: &mut Child,
+    response: Option<&Path>,
+    limit: Duration,
+    exit_timeout: Duration,
+) -> Result<Value> {
+    let started = Instant::now();
+    let mut deadline = started + limit;
+    let stdout = child.stdout.take().context("missing stdout")?;
+    let stderr = child.stderr.take().context("missing stderr")?;
+    let pipes = async { tokio::try_join!(capture(stdout), capture(stderr)) };
+    tokio::pin!(pipes);
+    let mut output = None;
+    let mut status = None;
+    let mut published = false;
+    // Pipe EOF can precede exit, or lag it if another process inherited a pipe.
+    // Only the managed Lua runner publishes a reply. Raw CLI calls have no such signal.
+    loop {
+        tokio::select! {
+            biased;
+            exit = child.wait(), if status.is_none() => {
+                status = Some(exit?);
+                deadline = deadline.min(Instant::now() + exit_timeout);
+            }
+            captured = &mut pipes, if output.is_none() => output = Some(captured?),
+            _ = sleep_until(deadline) => {
+                let phase = if status.is_some() {
+                    "draining output after process exit"
+                } else if published {
+                    "waiting for process exit after script completion"
+                } else if response.is_some() {
+                    "waiting for script completion"
+                } else {
+                    "running CLI"
+                };
+                anyhow::bail!("Aseprite batch timed out {phase} ({} ms elapsed); check outputs before retrying", started.elapsed().as_millis());
+            }
+            _ = sleep(Duration::from_millis(25)), if response.is_some() && !published && status.is_none() => {
+                if let Some(file) = response && file.try_exists()? {
+                    published = true;
+                    deadline = deadline.min(Instant::now() + exit_timeout);
+                }
+            }
+        }
+        if let (Some(status), Some((out, err))) = (status, &output) {
+            ensure!(status.success(), "Aseprite {status}: {err} {out}");
+            return Ok(json!({"exitCode":0,"stdout":out.trim(),"stderr":err.trim()}));
+        }
+    }
+}
+
 fn seconds(a: &Value, key: &str, default: Duration) -> Result<Duration> {
     match a[key].as_f64() {
         Some(s) => Ok(Duration::try_from_secs_f64(s)?),

@@ -319,7 +319,8 @@
         "timeoutSeconds": {
           "type": "number",
           "minimum": 1,
-          "maximum": 600
+          "maximum": 600,
+          "description": "Override the command timeout. Empty args, --version alone and --help alone default to 3 seconds or the batch limit if shorter. Other arguments use the batch limit."
         }
       },
       "additionalProperties": false,

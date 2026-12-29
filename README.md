@@ -67,7 +67,7 @@ The server bundles six workflows. Each skill guides a sequence of calls and adds
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Upgrading to 0.7.8.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+**Upgrading to 0.7.9.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
 
 **Editing scope.** Live inspections restore the active tab, layer and frame even on failure. Use a unique layer path or index if names repeat. Drawing and clearing respect parent locks. Clearing with `useSelection=true` requires a selection. Use one frame selector per deletion and list each frame once. Moving a single-frame tag's frame moves the tag and its metadata too.
 
@@ -79,7 +79,7 @@ The server stages images, sprite sheets, palettes, selection masks and clipboard
 
 Live saves render a copy first. Only after publication does Aseprite mark the document saved, using a second private save. This requires extra temporary space. If the document changes between these steps, the server reports that the files were written and leaves the newer edits unsaved.
 
-### Editing safeguards in 0.7.8
+### Editing safeguards in 0.7.9
 
 - Renaming a tab keeps the original disk version check until a successful save. Live exports and cross-document copies close only temporary, unchanged inputs.
 - Copying into an occupied cel requires `overwrite=true` and replaces the whole cel. Unlink before editing shared metadata or position. A locked parent protects its children. Unlock the parent first. Remove tilemap references before deleting a tileset.
@@ -108,10 +108,14 @@ Live saves render a copy first. Only after publication does Aseprite mark the do
 | `ASEPRITE_MCP_PORT` | `41234` on `127.0.0.1` only. Set `0` to disable the bridge. A custom port must match the extension. Batch mode still works if the port is busy. |
 | `ASEPRITE_MCP_WORKDIR` | Base directory for relative paths. Defaults to the server's current directory. |
 | `ASEPRITE_USER_DIR` | Aseprite user directory where the server installs the extension. |
-| `ASEPRITE_MCP_BATCH_TIMEOUT_MS` | `120000` ms for batch calls. |
+| `ASEPRITE_MCP_BATCH_TIMEOUT_MS` | `120000` ms per batch process, including shutdown. |
 | `ASEPRITE_MCP_LIVE_TIMEOUT_MS` | `55000` ms for live calls. |
 
-After a timeout or disconnect, check the file and canvas before retrying an edit. PNG previews render only the requested crop. The rendered region is limited to 16 megapixels and 65,535 pixels per side. `maxSize` caps the longest side of the returned image, including when downscaling.
+Once the bundled Lua runner closes and publishes its reply, the server allows up to 2 seconds for shutdown within the original deadline. A timeout identifies the phase and fails the request. The server reaps the child and discards staged files without replaying the edit. Check files and the canvas before retrying, especially for direct writes from custom scripts or CLI commands.
+
+Raw `run_cli` commands have no script completion signal. The exact argument lists `[]`, `["--version"]` and `["--help"]` default to 3 seconds, capped by the batch limit. All other argument lists use the batch limit. An explicit `timeoutSeconds` (1–600 seconds) overrides both defaults.
+
+PNG previews render only the requested crop. The rendered region is limited to 16 megapixels and 65,535 pixels per side. `maxSize` caps the longest side of the returned image, including when downscaling.
 
 ## Draw and read a pixel
 
@@ -236,6 +240,8 @@ python3 -B tests/skills.py
 python3 -B tests/skills.py --examples
 python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
 ```
+
+After a release build, run `python3 tests/batch_process.py` to simulate stalled processes, invalid replies and inherited pipes without opening Aseprite. The server and test client share defaults in `data/timeouts.json`. The client adds 10 seconds for cleanup and error reporting. The optional `python3 tests/batch_stress.py` runs 1,410 measured calls with real Aseprite, including two concurrent clients.
 
 For mcp-lazy tests, point the launcher at the matching server version. The wrapper adds one lifecycle tool.
 

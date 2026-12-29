@@ -11,6 +11,9 @@ f:close()
 
 local resp = MCP.dispatch(req)
 
-local o = assert(io.open(p.response, "wb"))
-o:write(resp)
-o:close()
+-- Publish the completion signal only after the entire reply has been closed.
+local partial = p.response .. ".part"
+local o = assert(io.open(partial, "wb"))
+assert(o:write(resp))
+assert(o:close())
+assert(os.rename(partial, p.response))

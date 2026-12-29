@@ -14,14 +14,39 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "target" / "release" / "aseprite-mcp-rs"
+TIMEOUTS = json.loads((ROOT / "data" / "timeouts.json").read_text())
+RPC_MARGIN = 10  # Allow the server to reap its child and report the actual error.
+
+
+def read_rpc_line(stream, pending, deadline):
+    # A readable pipe may contain only part of a JSON message. Check the
+    # same deadline between chunks and retain any following messages.
+    offset = 0
+    while (remaining := deadline - time.monotonic()) > 0:
+        end = pending.find(b"\n", offset)
+        if end != -1:
+            line = pending[:end]
+            del pending[:end + 1]
+            return line
+        if not select.select([stream], [], [], remaining)[0]:
+            break
+        chunk = os.read(stream.fileno(), 65536)
+        if not chunk:
+            raise RuntimeError("server exited before completing its reply")
+        offset = len(pending)
+        pending.extend(chunk)
+    raise TimeoutError("incomplete RPC reply")
 
 
 class Client:
     def __init__(self, binary, folder, live, env=None, *, discover=False):
+        settings = {**os.environ, "ASEPRITE_MCP_PORT": "41234" if live else "0", **(env or {})}
+        self.batch_limit = int(settings.get("ASEPRITE_MCP_BATCH_TIMEOUT_MS", TIMEOUTS["batch_ms"])) / 1000
+        self.live_limit = int(settings.get("ASEPRITE_MCP_LIVE_TIMEOUT_MS", TIMEOUTS["live_ms"])) / 1000
         self.p = subprocess.Popen([binary], cwd=folder, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, bufsize=0, env={**os.environ,
-            "ASEPRITE_MCP_PORT": "41234" if live else "0", **(env or {})})
+            stdout=subprocess.PIPE, bufsize=0, env=settings)
         self.idx = 0
+        self.pending = bytearray()
         self.discover = discover
         self.passed = set()
         self.operations = set()
@@ -45,6 +70,25 @@ class Client:
             raise RuntimeError(f"server exit {self.p.returncode}")
         self.p.stdout.close()
 
+    def rpc_timeout(self, params):
+        name = params.get("name")
+        args = params.get("arguments", {})
+        budget = self.batch_limit
+        if name == "run_cli":
+            if args.get("args") in TIMEOUTS["simple_cli_args"]:
+                budget = min(budget, TIMEOUTS["simple_cli_ms"] / 1000)
+            budget = args.get("timeoutSeconds", budget)
+        elif name == "show_dialog":
+            budget = args.get("timeoutSeconds", 300) + 15
+        elif name == "prepare_editor":
+            budget = max(budget, args.get("operation", {}).get("waitSeconds", 30))
+        elif name != "get_status":
+            if name == "save_sprite" and not args.get("file"):
+                budget *= 2  # Resolve the associated filename, then save.
+            if args.get("backend") != "batch":
+                budget = max(budget, self.live_limit)
+        return budget + RPC_MARGIN
+
     def rpc(self, method, params, notice=False):
         self.idx += 1
         if self.discover:
@@ -59,10 +103,12 @@ class Client:
         self.p.stdin.write(json.dumps(msg).encode()+b"\n")
         if notice:
             return
-        while select.select([self.p.stdout], [], [], 75)[0]:
-            line = self.p.stdout.readline()
-            if not line:
-                raise RuntimeError("server exited during " + method)
+        deadline = time.monotonic() + self.rpc_timeout(params)
+        while True:
+            try:
+                line = read_rpc_line(self.p.stdout, self.pending, deadline)
+            except TimeoutError as exc:
+                raise TimeoutError(f"{method} {params.get('name', '')} exceeded the RPC deadline") from exc
             reply = json.loads(line)
             if "method" in reply:
                 if "id" in reply:
@@ -74,7 +120,6 @@ class Client:
             if self.discover:
                 assert reply["result"]["resultType"] == "complete"
             return reply["result"]
-        raise TimeoutError(method)
 
     def call(self, tool, /, **args):
         result = self.rpc("tools/call", {"name": tool, "arguments": args})
@@ -125,7 +170,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.7.8"
+    assert status["batch"]["runtime"] == "0.7.9"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:
@@ -136,6 +181,8 @@ def batch_checks(c, root):
     assert "language" in call("read_reference", operation=dict(kind="preferences", section="general"))
     assert "value" in call("inspect_editor", backend="batch", operation=dict(kind="preference", action="get", section="general", option="language"))
     assert "Aseprite" in call("run_cli", args=["--version"])["stdout"]
+    assert "--save-as" in call("run_cli", args=["--help"])["stdout"]
+    assert call("run_cli", args=[])["exitCode"] == 0
     assert call("run_lua", backend="batch", code="return args.x+1", args={"x": 41}, mutates=False) == 42
 
     def make(file):
