@@ -3,7 +3,7 @@
 -- runner.lua) or inside the GUI through the bridge extension. Rust resolves
 -- grouped tools to individual operations before calling a Lua handler.
 
-local MCP = { version = "0.7.0", mode = "batch", handlers = {} }
+local MCP = { version = "0.7.1", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)
@@ -368,32 +368,36 @@ local function touch(spr)
 end
 
 -- ref: nil (active sprite), sprite id (number), file path or tab title.
-function MCP.sprite(ref)
+local function resolve_sprite(ref)
   if ref == nil or ref == "" then
     local s = app.sprite
     if not s then fail("No active sprite. Pass 'sprite' (a file path or sprite id), or open/create one first.") end
-    return touch(s)
+    return s
   end
   if type(ref) == "number" then
     for _, s in ipairs(app.sprites) do
-      if s.id == ref then app.sprite = s; return touch(s) end
+      if s.id == ref then app.sprite = s; return s end
     end
     fail("No open sprite with id %d", ref)
   end
   local want = norm_path(ref)
   for _, s in ipairs(app.sprites) do
-    if norm_path(s.filename) == want then app.sprite = s; return touch(s) end
+    if norm_path(s.filename) == want then app.sprite = s; return s end
   end
   if app.fs.isFile(ref) then
     local s = app.open(ref)
     if not s then fail("Aseprite could not open '%s'", ref) end
     app.sprite = s
-    return touch(s)
+    return s
   end
   for _, s in ipairs(app.sprites) do
-    if app.fs.fileName(s.filename) == ref then app.sprite = s; return touch(s) end
+    if app.fs.fileName(s.filename) == ref then app.sprite = s; return s end
   end
   fail("Sprite '%s' is not open and no such file exists", ref)
+end
+
+function MCP.sprite(ref)
+  return touch(resolve_sprite(ref))
 end
 
 local function walk_layers(container, out, prefix)
@@ -814,29 +818,6 @@ function MCP.linear_gradient(spr, layer, frame, p1, p2, c1, c2, opacity)
   MCP.commit_cel(cel, img, origin)
 end
 
--- Files a save/export produced. Single-image formats get one numbered file
--- per frame (name1.png, name2.png...) when the sprite has several frames.
-function MCP.written_files(file)
-  if app.fs.isFile(file) then return json.array({ file }) end
-  local dir, title, ext = app.fs.filePath(file), app.fs.fileTitle(file), app.fs.fileExtension(file)
-  local out = {}
-  if title:find("{") then
-    local pattern = "^" .. title:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("{.-}", ".+") .. "%." .. ext .. "$"
-    for _, name in ipairs(app.fs.listFiles(dir)) do
-      if name:match(pattern) then out[#out + 1] = app.fs.joinPath(dir, name) end
-    end
-  else
-    for _, name in ipairs(app.fs.listFiles(dir)) do
-      local rest = name:sub(#title + 1)
-      if name:sub(1, #title) == title and rest:match("^%d+%." .. ext .. "$") then
-        out[#out + 1] = app.fs.joinPath(dir, name)
-      end
-    end
-  end
-  table.sort(out)
-  return json.array(out)
-end
-
 -- Commits a new image + position to a cel as one undo step.
 function MCP.commit_cel(cel, img, pos)
   app.transaction("MCP edit", function()
@@ -874,13 +855,15 @@ function MCP.with_only_layers(spr, layers, fn)
 end
 
 -- Renders one frame (all visible layers, or only `layer`) into an RGB image.
-function MCP.render(spr, frameNumber, layer)
-  local img = Image(spr.width, spr.height, ColorMode.RGB)
+function MCP.render(spr, frameNumber, layer, region)
+  local img = Image(region and region.width or spr.width, region and region.height or spr.height, ColorMode.RGB)
   img:clear()
+  local offset = region and Point(-region.x, -region.y) or Point(0,0)
+  local function draw() img:drawSprite(spr, frameNumber, offset) end
   if layer == nil then
-    img:drawSprite(spr, frameNumber)
+    draw()
   else
-    MCP.with_only_layers(spr, { layer }, function() img:drawSprite(spr, frameNumber) end)
+    MCP.with_only_layers(spr, { layer }, draw)
   end
   return img
 end
@@ -958,9 +941,10 @@ function MCP.dispatch(reqText)
     for spr in pairs(MCP.ctx.touched) do
       if spr.isValid and spr.hasAssociatedFile and not seen[spr.id] then
         seen[spr.id] = true
-        local okSave, errSave = pcall(function() spr:saveAs(spr.filename) end)
-        if okSave then saved[#saved + 1] = spr.filename
-        else resp.warning = "Save failed for " .. spr.filename .. ": " .. tostring(errSave) end
+        local file = spr.filename
+        local okSave, resultSave = pcall(function() return spr:saveAs(file) end)
+        if okSave and resultSave ~= false and not spr.isModified then saved[#saved + 1] = file
+        else resp.warning = "Save failed for " .. file .. ": " .. tostring(resultSave) end
       end
     end
     if #saved > 0 then resp.saved = saved end
@@ -1177,16 +1161,15 @@ handler("save_sprite", false, function(a)
     if not a.file and not spr.hasAssociatedFile then fail("Sprite has never been saved; pass 'file'") end
     spr:saveAs(file)
   end
-  return { saved = file, files = MCP.written_files(file), sprite = MCP.sprite_summary(spr) }
+  return { saved = file, sprite = MCP.sprite_summary(spr) }
 end)
 
 handler("close_sprite", false, function(a)
   local spr = MCP.sprite(a.sprite)
-  if spr.isModified and not a.discardChanges and not a.save then
+  if spr.isModified and not a.discardChanges then
     fail("Sprite has unsaved changes; pass save=true or discardChanges=true")
   end
   local name = spr.filename
-  if a.save then spr:saveAs(spr.filename) end
   MCP.ctx.touched[spr] = nil
   spr:close()
   return { closed = name }
@@ -1532,7 +1515,15 @@ handler("animation_events", edits_track, marker_handler(eventTrack))
 
 -- The server validates the operation allowlist and all individual schemas
 -- before dispatch. Run the handlers directly so only the outer dispatch saves.
-handler("batch_operations", true, function(a)
+local function batch_mutates(a)
+  for _,op in ipairs(a.operations) do
+    local mutates = MCP.handlers[op.handler].mutates
+    if mutates == true or (type(mutates) == "function" and mutates(op.args)) then return true end
+  end
+  return false
+end
+
+handler("batch_operations", batch_mutates, function(a)
   local spr = MCP.sprite(a.sprite)
   local steps = json.array({})
   app.transaction("MCP batch operations", function()
@@ -1546,26 +1537,47 @@ handler("batch_operations", true, function(a)
   return {steps=steps}
 end)
 
+-- Move the original cels, including links and user data. The caller owns
+-- the undo transaction and remaps tracks using the final timeline only.
+local function relocate_frame(spr, from, to)
+  if from == to then return end
+  local duration = spr.frames[from].duration
+  local insertAt = to > from and to + 1 or to
+  spr:newEmptyFrame(insertAt)
+  local src = from >= insertAt and from + 1 or from
+  for _, e in ipairs(walk_layers(spr, {})) do
+    if not e.layer.isGroup then
+      local c = e.layer:cel(src)
+      if c then c.frameNumber = insertAt end
+    end
+  end
+  spr.frames[insertAt].duration = duration
+  spr:deleteFrame(spr.frames[src])
+end
+
 handler("add_frames", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local count = a.count or 1
   local at = a.at or (#spr.frames + 1)
+  if at > #spr.frames + 1 then fail("'at' out of range") end
+  if a.copyFrom then MCP.frame(spr, a.copyFrom) end
   local created = {}
   app.transaction("MCP add frames", function()
     for i = 1, count do
-      local f, source
+      local inserted, source = at + i - 1, nil
       if a.empty then
-        f = spr:newEmptyFrame(at + i - 1)
+        spr:newEmptyFrame(inserted)
       else
-        local src = a.copyFrom or (at + i - 2)
-        if src < 1 then src = 1 end
-        source = src
-        f = spr:newFrame(src)
+        source = a.copyFrom or math.max(1, inserted - 1)
+        if a.copyFrom and at <= a.copyFrom then source = source + i - 1 end
+        -- Aseprite 1.3 returns a handle at the source index. The new cel
+        -- actually follows it, so moving that handle would move the original.
+        spr:newFrame(source)
+        relocate_frame(spr, source + 1, inserted)
       end
-      local inserted = f.frameNumber
       remap_tracks(spr, function(n) return n >= inserted and n+1 or n end, source, inserted)
-      if a.durationMs then f.duration = a.durationMs / 1000 end
-      created[#created + 1] = f.frameNumber
+      if a.durationMs then spr.frames[inserted].duration = a.durationMs / 1000 end
+      created[#created + 1] = inserted
     end
   end)
   return { created = json.array(created), frames = #spr.frames }
@@ -1605,21 +1617,8 @@ handler("move_frame", true, function(a)
   local to = a.to
   if to < 1 or to > #spr.frames then fail("'to' out of range") end
   if from == to then return { frames = #spr.frames } end
-  -- Copy the source frame to its new spot, then delete the original.
   app.transaction("MCP move frame", function()
-    local dur = spr.frames[from].duration
-    local insertAt = to > from and to + 1 or to
-    spr:newEmptyFrame(insertAt)
-    local src = from >= insertAt and from + 1 or from
-    for _, e in ipairs(walk_layers(spr, {})) do
-      local l = e.layer
-      if l.isImage then
-        local c = l:cel(src)
-        if c then spr:newCel(l, insertAt, c.image:clone(), c.position).opacity = c.opacity end
-      end
-    end
-    spr.frames[insertAt].duration = dur
-    spr:deleteFrame(spr.frames[src])
+    relocate_frame(spr, from, to)
     remap_tracks(spr, function(n)
       if n == from then return to end
       if n > from and n <= to then return n-1 end
@@ -1685,14 +1684,14 @@ end)
 
 handler("copy_cel", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local srcSpr = a.fromSprite ~= nil and MCP.sprite(a.fromSprite) or spr
+  local srcSpr = a.fromSprite ~= nil and resolve_sprite(a.fromSprite) or spr
   if srcSpr ~= spr then app.sprite = spr end
   local sl = MCP.layer(srcSpr, a.fromLayer)
   local sf = MCP.frame(srcSpr, a.fromFrame)
   local c = sl:cel(sf)
   if not c then fail("No source cel") end
-  local dl = a.toLayer ~= nil and MCP.layer(spr, a.toLayer) or sl
-  local df = a.toFrame ~= nil and MCP.frame(spr, a.toFrame) or sf
+  local dl = (a.toLayer ~= nil or srcSpr ~= spr) and MCP.layer(spr, a.toLayer) or sl
+  local df = (a.toFrame ~= nil or srcSpr ~= spr) and MCP.frame(spr, a.toFrame) or sf
   local img = c.image:clone()
   local pos = c.position
   if a.x ~= nil or a.y ~= nil then pos = Point(a.x or pos.x, a.y or pos.y) end
@@ -2487,7 +2486,7 @@ handler("export", false, function(a)
   else
     run()
   end
-  return { exported = a.file, files = MCP.written_files(a.file) }
+  return { exported = a.file }
 end)
 
 handler("export_sprite_sheet", false, function(a)
@@ -2505,6 +2504,7 @@ end)
 
 handler("import_sprite_sheet", false, function(a)
   if type(a.file) ~= "string" then fail("'file' is required") end
+  if MCP.mode == "batch" and not a.saveAs then fail("Batch sheet import requires saveAs") end
   local spr = MCP.sprite(a.file)
   local p = { ui = false, type = a.type or "horizontal" }
   local fw, fh = a.frameWidth, a.frameHeight
@@ -3082,15 +3082,24 @@ handler("render", false, function(a)
   local gap = (#list > 1) and 1 or 0
   local W = cols * spr.width + (cols - 1) * gap
   local H = rows * spr.height + (rows - 1) * gap
-  local sheet = Image(W, H, ColorMode.RGB)
+  local area = a.crop or {x=0,y=0,width=W,height=H}
+  if area.width < 1 or area.height < 1 or area.width > 65535 or area.height > 65535
+     or area.width*area.height > 16777216 then
+    fail("Preview exceeds 16 megapixels or invalid dimensions; request a smaller crop")
+  end
+  if math.abs(area.x) > 2147483647 or math.abs(area.y) > 2147483647 then fail("Invalid crop origin") end
+  local sheet = Image(area.width, area.height, ColorMode.RGB)
   sheet:clear()
   for i, fn in ipairs(list) do
-    local img = MCP.render(spr, fn, layer)
-    local cx, cy = (i - 1) % cols, (i - 1) // cols
-    sheet:drawImage(img, Point(cx * (spr.width + gap), cy * (spr.height + gap)), 255, BlendMode.SRC)
-  end
-  if a.crop then
-    sheet = Image(sheet, rect_in(a.crop))
+    local x = (i-1) % cols * (spr.width+gap) - area.x
+    local y = (i-1) // cols * (spr.height+gap) - area.y
+    local left, top = math.max(0,x), math.max(0,y)
+    local w = math.min(area.width,x+spr.width)-left
+    local h = math.min(area.height,y+spr.height)-top
+    if w > 0 and h > 0 then
+      local img = MCP.render(spr, fn, layer, {x=left-x,y=top-y,width=w,height=h})
+      sheet:drawImage(img, Point(left,top), 255, BlendMode.SRC)
+    end
   end
   sheet:saveAs(a.out)
   return { file = a.out, frames = json.array(list), columns = cols, rows = rows, gap = gap,

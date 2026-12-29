@@ -5,6 +5,7 @@ mod frames;
 mod output;
 mod reference;
 mod skills;
+mod writes;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -111,6 +112,28 @@ impl Catalog {
         jsonschema::validator_for(schema)?
             .validate(args)
             .map_err(|e| anyhow::anyhow!("{:.300} at {}", e.to_string(), e.instance_path()))
+    }
+
+    fn read_only(&self, name: &str, args: &Value) -> bool {
+        // Dispatch happens only after validation, including every nested step.
+        let query = |tool: &str| {
+            self.tools
+                .iter()
+                .find(|t| t.name == tool)
+                .and_then(|t| t.annotations.as_ref()?.read_only_hint)
+                == Some(true)
+        };
+        if name == "apply_batch" {
+            return args["operations"].as_array().is_some_and(|ops| {
+                ops.iter().all(|op| {
+                    op["tool"]
+                        .as_str()
+                        .and_then(|key| key.split_once('.'))
+                        .is_some_and(|(group, _)| query(group))
+                })
+            });
+        }
+        query(name)
     }
 
     fn resolve(&self, name: &str, mut args: Value) -> Result<(String, Value)> {
@@ -245,10 +268,11 @@ impl ServerHandler for Server {
             .resolve(&request.name, args)
             .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
         // Serialize the entire read/edit/save cycle, including the active canvas.
+        let read_only = self.catalog.read_only(&request.name, &args);
         let result = tokio::select! {
             biased;
             _=ctx.ct.cancelled()=>Err(anyhow::anyhow!("request cancelled")),
-            r=async{self.editor.lock().await.call(&name,args).await}=>r
+            r=async{self.editor.lock().await.call(&name,args,read_only).await}=>r
         };
         Ok(result
             .unwrap_or_else(|e| Reply::error(vec![ContentBlock::text(format!("{e:#}"))]))

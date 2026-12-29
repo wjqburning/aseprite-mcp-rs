@@ -67,7 +67,11 @@ The server bundles six workflows. Each skill guides a sequence of calls and adds
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Use trusted clients only.** The server can run Lua and editor commands, access local files, and use the clipboard. The working directory provides no sandbox. The local WebSocket bridge checks the connection origin and host, but the protocol has no authentication. For file-only work, set `ASEPRITE_MCP_PORT=0`.
+**Upgrading to 0.7.1.** Live editing requires Bridge 0.2.0. Quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The server refuses to overwrite a different extension. The 42 tool names and six skills are unchanged.
+
+**Use trusted clients only.** The server can run Lua and editor commands, access local files, and use the clipboard. The working directory provides no sandbox. Before loading code, the loopback bridge checks the host and origin and exchanges one-time proofs through a private file in the extension directory. The directory must belong to you and deny group and other writes. Processes with access to your account remain trusted. For file-only work, set `ASEPRITE_MCP_PORT=0`.
+
+**Saving files.** The server verifies on-disk changes before reporting a save or closing a tab with `save=true`. Save new tabs to a named file first. Cooperating servers lock the output directory during writes and batch edits. If it is busy, wait for the other operation to finish and recheck the file. Manual edits, raw scripts and other programs can still write independently. A failed multi-file export may leave partial output. Use a fixed directory with frame placeholders in the filename for `filenameFormat`. Batch sheet imports require `saveAs`.
 
 ### Environment variables
 
@@ -80,7 +84,7 @@ For live editing, call `prepare_editor` (`kind=install_bridge`) and start Asepri
 | `ASEPRITE_MCP_BATCH_TIMEOUT_MS` | `120000` ms for batch calls. |
 | `ASEPRITE_MCP_LIVE_TIMEOUT_MS` | `55000` ms for live calls. |
 
-After a timeout or disconnect, check the file and canvas before retrying an edit. For a preview larger than 16 megapixels, pass a smaller `crop` to `preview` (`kind=png`).
+After a timeout or disconnect, check the file and canvas before retrying an edit. PNG previews render only the requested crop. The rendered region is limited to 16 megapixels and 65,535 pixels per side. `maxSize` caps the longest side of the returned image, including when downscaling.
 
 ## Draw and read a pixel
 
@@ -185,6 +189,8 @@ ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
 ```
 
 The combined batch and live suite exercises all 89 original operations. It checks successful calls to 40 tools and rejected requests to `set_preference` and `write_clipboard` to protect personal settings and clipboard contents. Coverage is representative across options and file formats.
+
+Regression tests cover failed saves, concurrent writers, source preservation, read-only batches, stale export files, frame placement and metadata, preview limits, linked cels through undo and redo, and failed close requests. Rust tests also reject unauthenticated connections and incomplete native saves.
 
 The end-to-end tests use the Python 3 standard library to communicate with the release binary over MCP. Batch tests use temporary files and a separate extension directory. For live tests, open a dedicated Aseprite window with the matching extension and close all documents. Leave the window untouched during the test. The script creates and closes test canvases, exercises undo, redo, selection moves, linked cels, events, and previews, then reconnects several times to read an unsaved pixel. It leaves the editor open with no documents.
 

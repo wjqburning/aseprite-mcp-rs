@@ -15,11 +15,11 @@ fn new_file(path: &Path) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
-fn native(path: &Path) -> bool {
+pub(crate) fn native(path: &Path) -> bool {
     path.extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("aseprite") || s.eq_ignore_ascii_case("ase"))
 }
-fn check_native(path: &Path) -> Result<()> {
+pub(crate) fn check_native(path: &Path) -> Result<()> {
     let info = fs::metadata(path)?;
     ensure!(info.is_file(), "expected a regular snapshot file");
     let mut header = [0; 128];

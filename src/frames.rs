@@ -81,13 +81,28 @@ impl Editor {
             "preview exceeds 16 megapixels; request a crop"
         );
         let src = image::open(out)?.into_rgba8();
-        let scale = (number(&a, "maxSize", 512) / w.max(h)).max(1);
+        let limit = number(&a, "maxSize", 512);
+        let scale = (limit / w.max(h)).max(1);
         let cell = 8_u32.div_ceil(scale) * scale;
         let gap = number(&meta, "gap", 0);
         let fw = number(&meta, "frameWidth", 0);
         let fh = number(&meta, "frameHeight", 0);
-        let dst = RgbaImage::from_fn(w * scale, h * scale, |x, y| {
-            let (sx, sy) = (x / scale, y / scale);
+        // Sample directly into the final buffer. Downscaling a large strip
+        // must not allocate another full-size RGBA image for compositing.
+        let dimensions = |n: u32| {
+            if w.max(h) > limit {
+                let longest = u64::from(w.max(h));
+                ((u64::from(n) * u64::from(limit) + longest / 2) / longest).max(1) as u32
+            } else {
+                n * scale
+            }
+        };
+        let (dw, dh) = (dimensions(w), dimensions(h));
+        let sample = |p: u32, source: u32, dest: u32| {
+            ((2 * u64::from(p) + 1) * u64::from(source) / (2 * u64::from(dest))) as u32
+        };
+        let dst = RgbaImage::from_fn(dw, dh, |x, y| {
+            let (sx, sy) = (sample(x, w, dw), sample(y, h, dh));
             if gap > 0 && a["crop"].is_null() && (sx % (fw + gap) >= fw || sy % (fh + gap) >= fh) {
                 return Rgba([64, 64, 64, 255]);
             }
@@ -107,7 +122,11 @@ impl Editor {
             }
             c
         });
-        meta["previewScale"] = json!(scale);
+        meta["previewScale"] = if w.max(h) > limit {
+            json!(f64::from(limit) / f64::from(w.max(h)))
+        } else {
+            json!(scale)
+        };
         png(&dst, meta)
     }
     pub async fn inspect(&self, name: &str, mode: &str, a: &Value) -> Result<Reply> {

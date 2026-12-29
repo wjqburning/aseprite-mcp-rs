@@ -3,7 +3,8 @@
 -- WebSocket. The server sends the Lua runtime on connect, then tool calls.
 --
 -- Frames (text):
---   client -> server  "HELLO\n<aseprite version>"
+--   client -> server  "HELLO 2"
+--   server -> client  "AUTH\n<ticket>\n<server proof>"   client replies "PROOF\n<client proof>"
 --   server -> client  "RUNTIME\n<lua source>"   client replies "READY\n<json>"
 --   server -> client  "CALL <id>\n<json>"       client replies "RESULT <id>\n<json>"
 --   server -> client  "PING"                    heartbeat, no reply
@@ -20,6 +21,7 @@ local lastAttempt = 0
 local lastSeen = 0
 local retryTimer
 local thePlugin
+local generation = 0
 
 local function port_of(plugin)
   local p = tonumber(plugin.preferences.port)
@@ -41,15 +43,26 @@ end
 
 local function handle(mt, data, err)
   if mt == WebSocketMessageType.OPEN then
-    status = "connected"
+    MCP = nil
+    status = "authenticating"
     lastSeen = os.time()
-    send("HELLO\n" .. tostring(app.version))
+    send("HELLO 2")
   elseif mt == WebSocketMessageType.TEXT then
     lastSeen = os.time()
     local nl = data:find("\n", 1, true)
     local head = nl and data:sub(1, nl - 1) or data
     local body = nl and data:sub(nl + 1) or ""
-    if head == "RUNTIME" then
+    if head == "AUTH" and status == "authenticating" then
+      local name, proof = body:match("^(%.mcp%-auth%-%w+)\n([^\n]+)$")
+      if not name or #name ~= 30 then error("Invalid ticket") end
+      local file = assert(io.open(app.fs.joinPath(thePlugin.path, name), "rb"))
+      local server, client = file:read("l", "l")
+      file:close()
+      if proof ~= server or not client then error("Bridge authentication failed") end
+      status = "authenticated"
+      send("PROOF\n" .. client)
+    elseif head == "RUNTIME" and status == "authenticated" then
+      status = "connected"
       local chunk, loadErr = load(body, "@aseprite-mcp", "t")
       if not chunk then
         send('READY\n{"ok":false,"error":' .. escape(loadErr) .. '}')
@@ -63,7 +76,7 @@ local function handle(mt, data, err)
       MCP = res
       MCP.mode = "live"
       send("READY\n" .. MCP.dispatch('{"tool":"ping"}'))
-    elseif head:sub(1, 5) == "CALL " then
+    elseif head:sub(1, 5) == "CALL " and status == "connected" then
       local id = head:sub(6)
       local resp
       if not MCP then
@@ -73,6 +86,8 @@ local function handle(mt, data, err)
         resp = ok and res or ('{"ok":false,"error":' .. escape(res) .. '}')
       end
       send("RESULT " .. id .. "\n" .. resp)
+    elseif head ~= "PING" or status ~= "connected" then
+      error("Unexpected bridge message")
     end
   elseif mt == WebSocketMessageType.CLOSE then
     status = "disconnected"
@@ -87,10 +102,15 @@ local function on_message(mt, data, err)
 end
 
 local function connect(plugin)
+  generation = generation + 1
+  local current = generation
+  MCP = nil
   if ws then pcall(function() ws:close() end) end
   ws = WebSocket{
     url = "ws://127.0.0.1:" .. port_of(plugin),
-    onreceive = on_message,
+    onreceive = function(...)
+      if current == generation then on_message(...) end
+    end,
     deflate = false,
     minreconnectwait = 1,
     maxreconnectwait = 5,
@@ -131,7 +151,8 @@ function init(plugin)
     interval = RETRY_SECONDS,
     ontick = function()
       local now = os.time()
-      if status == "connected" and now - lastSeen <= STALE_SECONDS then return end
+      if (status == "connected" or status == "authenticating" or status == "authenticated")
+        and now - lastSeen <= STALE_SECONDS then return end
       if status == "connecting" and now - lastAttempt < RETRY_SECONDS * 2 then return end
       pcall(connect, thePlugin)
     end,

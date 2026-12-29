@@ -1,11 +1,13 @@
 """Exercise the compiled server over stdio against a real Aseprite installation."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import select
+import struct
 import subprocess
 import tempfile
 import time
@@ -123,7 +125,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.7.0"
+    assert status["batch"]["runtime"] == "0.7.1"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:
@@ -266,6 +268,122 @@ def op(tool, **args):
     return {"tool": tool, "args": args}
 
 
+def integrity_checks(c, root, binary):
+    def blank(file, size=8, frames=1):
+        return c.call("create_sprite", backend="batch", operation=dict(kind="blank",
+            file=file, width=size, height=size, frames=frames, background="#ffaa00"))
+
+    def edit(tool, /, **args):
+        return c.call(tool, backend="batch", sprite="target.aseprite", **args)
+
+    def probe(code):
+        return edit("run_lua", code=code, mutates=False, save=False)
+
+    def stamp(file):
+        path = root / file
+        return path.stat().st_mtime_ns, path.read_bytes()
+
+    blank("source.aseprite")
+    blank("target.aseprite", frames=3)
+    original = stamp("source.aseprite")
+    edit("edit_cels", operation=dict(kind="copy", fromSprite="source.aseprite",
+         fromFrame=1, fromLayer=1, toFrame=2, toLayer=1))
+    assert stamp("source.aseprite") == original
+    assert probe("return #sprite.cels") == 2
+    before = stamp("target.aseprite")
+    edit("apply_batch", operations=[op("inspect_metadata.anchors", action="list"),
+                                    op("inspect_metadata.events", action="list")])
+    assert stamp("target.aseprite") == before
+
+    (root / "blocked").write_text("file, not directory")
+    fails("output directory", blank, "blocked/out.aseprite")
+    fails("output directory", edit, "save_sprite", copy=True, file="blocked/out.aseprite")
+    fails("output directory", edit, "edit_metadata", operation=dict(kind="sprite", filename="blocked/out.aseprite"))
+    for operation in [dict(kind="palette", file="blocked/pal.gpl"),
+                      dict(kind="image", file="blocked/image.png"),
+                      dict(kind="sheet", textureFilename="no-partial.png", dataFilename="blocked/data.json")]:
+        fails("output directory", edit, "export_assets", operation=operation)
+    assert not (root / "no-partial.png").exists()
+    assert stamp("target.aseprite") == before
+
+    # A previous sequence, including an exact base name, must not appear in files.
+    for stale in ("seq.png", "seq99.png"):
+        (root / stale).write_bytes(b"old")
+    result = edit("export_assets", operation=dict(kind="image", file="seq.png"))
+    assert sorted(Path(f).name for f in result["files"]) == ["seq1.png", "seq2.png", "seq3.png"]
+    assert (root / "seq99.png").read_bytes() == b"old"
+    assert (root / "seq.png").read_bytes() == b"old"
+    result = edit("export_assets", operation=dict(kind="image", file="out.png",
+        filenameFormat="{path}/parts/{title}-frame{frame}.{extension}"))
+    assert result["files"] == [str(root / "parts" / f"out-frame{i}.png") for i in range(3)]
+    fails("Save failed", edit, "export_assets", operation=dict(kind="image",file="image.badtype"))
+
+    edit("run_lua", code="""
+        local c=sprite.layers[1]:cel(1)
+        c.data="note"; c.properties.check="ok"; c.zIndex=2
+        c.color=Color{r=23,g=42,b=53}; c.opacity=188
+        sprite.frames[1].duration=0.12
+        return true""")
+    edit("edit_animation_tracks", operation=dict(kind="events", action="set", name="foot",
+         events=[dict(frame=1),dict(frame=3)]))
+    def event_frames():
+        return [v["frame"] for v in edit("inspect_metadata", operation=dict(kind="events", action="list"))["events"]]
+    assert edit("edit_frames", operation=dict(kind="add", at=4, copyFrom=1, durationMs=290))["created"] == [4]
+    assert event_frames() == [1,3,4]
+    assert edit("inspect_sprite", operation=dict(kind="info"))["frameDurationsMs"] == [120,100,100,290]
+    assert edit("edit_frames", operation=dict(kind="add", copyFrom=1))["created"] == [5]
+    assert event_frames() == [1,3,4,5]
+    edit("edit_frames", operation=dict(kind="move", **{"from":1,"to":3}))
+    assert probe("""local c=sprite.layers[1]:cel(3)
+        return {c.data,c.properties.check,c.zIndex,c.color.red,c.opacity,c.frame.duration}""") == [
+            "note","ok",2,23,188,0.12]
+    assert event_frames() == [2,3,4,5]
+    assert edit("edit_frames", operation=dict(kind="add", at=1, copyFrom=3, count=2))["created"] == [1,2]
+    assert event_frames() == [1,2,4,5,6,7]
+    assert edit("inspect_sprite", operation=dict(kind="info"))["frameDurationsMs"][:2] == [120,120]
+    fails("out of range", edit, "edit_frames", operation=dict(kind="add", at=99))
+
+    blank("large.aseprite", size=520, frames=64)
+    def png(**args):
+        res = c.rpc("tools/call", dict(name="preview", arguments=dict(backend="batch",
+            sprite="large.aseprite", operation=dict(kind="png", maxSize=64, **args))))
+        data = base64.b64decode(res["content"][0]["data"])
+        return struct.unpack(">II", data[16:24])
+    assert png(frame=1) == (64,64)
+    fails("16 megapixels", c.call, "preview", backend="batch", sprite="large.aseprite",
+          operation=dict(kind="png", frames="all"))
+    assert png(frames="all", crop=bounds(3, 2, 64, 32)) == (64,32)
+
+    # Hold process A between read and write while process B tries to edit.
+    with session(binary, root, False) as other, ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(edit, "run_lua", code="""
+            local ready=assert(io.open("ready","w")); ready:close()
+            local start=os.time()
+            while not app.fs.isFile("release") do
+              if os.time()-start>10 then error("test timed out") end
+            end
+            sprite.layers[1].name="first"
+            return true""")
+        try:
+            for _ in range(200):
+                if (root / "ready").is_file() or job.done():
+                    break
+                time.sleep(.025)
+            assert (root / "ready").is_file()
+            other.call("apply_batch", backend="batch", sprite="source.aseprite",
+                       operations=[op("inspect_metadata.events",action="list")])
+            assert stamp("source.aseprite") == original
+            fails("busy", other.call, "edit_layers", backend="batch", sprite="target.aseprite",
+                  operation=dict(kind="add", name="second"))
+        finally:
+            (root / "release").touch()
+        assert job.result()
+        other.call("edit_layers", backend="batch", sprite="target.aseprite",
+                   operation=dict(kind="add", name="second"))
+        assert probe("return {sprite.layers[1].name,sprite.layers[2].name}") == ["first","second"]
+    print("Save, copy, query, sequence, frame, preview and concurrent-writer checks passed")
+
+
 def feature_checks(c, root):
     file = "features.aseprite"
     c.call("create_sprite", backend="batch", operation=dict(kind="blank", file=file, width=8, height=8, layerName="ink", frames=4))
@@ -325,7 +443,7 @@ def feature_checks(c, root):
     assert markers() == [(1, 7), (2, 2)]
     edit("remove_content", operation=dict(kind="frames", frame=1))
     assert markers() == [(1, 2)]
-    edit("edit_frames", operation=dict(kind="add", copyFrom=1))
+    edit("edit_frames", operation=dict(kind="add", at=2, copyFrom=1))
     assert markers() == [(1, 2), (2, 2)]
     edit("edit_animation_tracks", operation=dict(kind="anchors", action="delete", name="foot", frames=[2]))
     assert markers() == [(1, 2)]
@@ -530,7 +648,7 @@ def unreal_checks(c, root):
     assert steps() == [4]
     edit("edit_frames", operation=dict(kind="move", **{"from":4,"to":2}))
     assert steps() == [2]
-    edit("edit_frames", operation=dict(kind="add", copyFrom=2))
+    edit("edit_frames", operation=dict(kind="add", at=3, copyFrom=2))
     assert steps() == [2,3]
     edit("remove_content", operation=dict(kind="frames", frame=2))
     assert steps() == [2]
@@ -575,6 +693,40 @@ def live_checks(c, root):
 
     assert live("inspect_editor", operation=dict(kind="state"))["ui"]
     assert live("inspect_editor", operation=dict(kind="sprites")) == [], "need an empty editor"
+    sid = live("create_sprite", operation=dict(kind="blank",width=8,height=8,background="#ffaa00"))["id"]
+    try:
+        fails("never been saved", live, "close_sprite", sprite=sid, save=True)
+        assert live("inspect_sprite", sprite=sid, operation=dict(kind="info"))["id"] == sid
+        live("edit_frames", sprite=sid, operation=dict(kind="add", count=2))
+        live("edit_cels", sprite=sid, operation=dict(kind="links", layer=1, frames=[1,2], action="link"))
+        def linked():
+            cels = live("inspect_sprite", sprite=sid, operation=dict(kind="cels"))
+            return {cel["frame"]: cel["imageId"] for cel in cels}
+        live("edit_frames", sprite=sid, operation=dict(kind="move", **{"from":1,"to":3}))
+        moved = linked()
+        assert moved[1] == moved[3] != moved[2], moved
+        live("undo_redo", sprite=sid, action="undo")
+        undone = linked()
+        assert undone[1] == undone[2] != undone[3], undone
+        live("undo_redo", sprite=sid, action="redo")
+        redone = linked()
+        assert redone[1] == redone[3] != redone[2], redone
+        target = root / "live-saved.aseprite"
+        live("save_sprite", sprite=sid, file=str(target))
+        live("edit_metadata", sprite=sid, operation=dict(kind="sprite",data="retained"))
+        # Make the output path invalid without touching any user document.
+        target.rename(root / "old.aseprite")
+        target.mkdir()
+        fails("invalid output file", live, "close_sprite", sprite=sid, save=True)
+        assert live("inspect_sprite", sprite=sid, operation=dict(kind="info"))["data"] == "retained"
+        target.rmdir()
+        live("close_sprite", sprite=sid, save=True)
+        sid = None
+        assert c.call("inspect_sprite",backend="batch",sprite=str(target),operation=dict(kind="info"))["data"] == "retained"
+    finally:
+        if sid is not None:
+            live("close_sprite", sprite=sid, discardChanges=True)
+    print("Live failed-close protection, linked cels, undo, redo and verified save passed")
     assert "hasText" in live("read_clipboard", action="info")
     dialog = c.call("show_dialog", title="MCP test", text="Automatic test (1 second)", timeoutSeconds=1)
     assert dialog["timedOut"]
@@ -669,6 +821,7 @@ def main():
             for file in ["package.json", "plugin.lua"]:
                 assert (install / file).read_bytes() == (ROOT / "extension" / file).read_bytes()
             batch_checks(c, root)
+            integrity_checks(c, root, binary)
             feature_checks(c, root)
             production_checks(c, root)
             unreal_checks(c, root)

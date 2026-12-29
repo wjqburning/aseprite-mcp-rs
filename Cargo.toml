@@ -1,6 +1,6 @@
 [package]
 name = "aseprite-mcp-rs"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 license = "MIT"
 
@@ -9,6 +9,7 @@ anyhow = "1"
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 gif = "0.14"
+getrandom = { version = "0.4", features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 jsonschema = { version = "0.67", default-features = false }
 libc = "0.2"

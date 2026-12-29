@@ -86,10 +86,10 @@ impl Editor {
                         .join("aseprite")
                 }
             });
+        let extension = user.join("extensions/aseprite-mcp-bridge");
         Ok(Self {
             exe: executable(&home),
             work,
-            extension: user.join("extensions/aseprite-mcp-bridge"),
             batch_timeout: Duration::from_millis(setting(
                 "ASEPRITE_MCP_BATCH_TIMEOUT_MS",
                 120000,
@@ -102,7 +102,12 @@ impl Editor {
                 1,
                 3600000,
             )?),
-            live: Bridge::new(setting("ASEPRITE_MCP_PORT", 41234, 0, 65535)? as u16).await,
+            live: Bridge::new(
+                setting("ASEPRITE_MCP_PORT", 41234, 0, 65535)? as u16,
+                extension.clone(),
+            )
+            .await,
+            extension,
         })
     }
     fn paths(&self, a: &mut Value) {
@@ -112,6 +117,7 @@ impl Editor {
             "textureFilename",
             "dataFilename",
             "saveAs",
+            "filename",
             "image",
             "sprite",
             "fromSprite",
@@ -135,7 +141,7 @@ impl Editor {
             }
         }
     }
-    pub async fn call(&self, name: &str, mut a: Value) -> Result<Reply> {
+    pub async fn call(&self, name: &str, mut a: Value, read_only: bool) -> Result<Reply> {
         match name {
             "api_docs" | "list_preferences" | "list_commands" => {
                 return reference::lookup(name, &a);
@@ -167,13 +173,54 @@ impl Editor {
             .as_object_mut()
             .context("expected object")?
             .remove("backend");
-        let mode = if name == "ask_user" {
+        let requested = backend.as_ref().and_then(Value::as_str).unwrap_or("auto");
+        let mode = if name == "ask_user"
+            || requested == "live"
+            || (requested == "auto" && self.live.connected())
+        {
             "live"
         } else {
-            backend.as_ref().and_then(Value::as_str).unwrap_or("auto")
+            "batch"
         };
         match name {
             "launch_aseprite" => return self.launch(&a).await,
+            "export" if a["filenameFormat"].is_string() => {
+                let file = Path::new(a["file"].as_str().context("missing output path")?);
+                let format = a["filenameFormat"]
+                    .as_str()
+                    .context("missing filename format")?
+                    .replace(
+                        "{path}",
+                        &file
+                            .parent()
+                            .context("missing output directory")?
+                            .to_string_lossy(),
+                    )
+                    .replace(
+                        "{title}",
+                        &file
+                            .file_stem()
+                            .context("missing output stem")?
+                            .to_string_lossy(),
+                    )
+                    .replace(
+                        "{extension}",
+                        &file
+                            .extension()
+                            .context("missing output extension")?
+                            .to_string_lossy(),
+                    );
+                let template = self.work.join(format);
+                ensure!(
+                    !template
+                        .parent()
+                        .context("invalid filename format")?
+                        .to_string_lossy()
+                        .contains('{'),
+                    "use a fixed output directory and put frame placeholders in the filename"
+                );
+                a["filenameFormat"] = json!(template);
+            }
             "batch_operations" => {
                 for op in a["operations"]
                     .as_array_mut()
@@ -201,11 +248,37 @@ impl Editor {
             }
             _ => {}
         }
-        Ok(present(self.invoke(name, mode, &a).await?))
+        let closing = name == "close_sprite" && a["save"] == true;
+        if closing || (name == "save_sprite" && a["file"].is_null()) {
+            ensure!(a["copy"] != true, "file is required when copy=true");
+            let info = self.invoke("get_sprite_info", mode, &a).await?;
+            let info = &info["result"];
+            ensure!(
+                info["hasFile"] == true,
+                "Sprite has never been saved; pass 'file' to save_sprite"
+            );
+            let sprite = if mode == "live" {
+                &info["id"]
+            } else {
+                &info["filename"]
+            };
+            a = json!({"sprite":sprite,"file":info["filename"]});
+        }
+        let handler = if closing { "save_sprite" } else { name };
+        let writes = writes::Writes::begin(handler, &a, mode == "batch" && !read_only)?;
+        let saved = writes.verify(handler, self.invoke(handler, mode, &a).await?)?;
+        if closing {
+            // Re-check isModified in Lua, even if a caller also sent discardChanges.
+            return Ok(present(
+                self.invoke("close_sprite", mode, &json!({"sprite":a["sprite"]}))
+                    .await?,
+            ));
+        }
+        Ok(present(saved))
     }
     pub async fn invoke(&self, name: &str, mode: &str, args: &Value) -> Result<Value> {
         let body = serde_json::to_string(&json!({"tool":name,"args":args}))?;
-        if mode == "live" || (mode != "batch" && self.live.connected()) {
+        if mode == "live" {
             let limit = if name == "ask_user" {
                 seconds(args, "timeoutSeconds", Duration::from_secs(300))?
                     .checked_add(Duration::from_secs(15))
@@ -384,7 +457,11 @@ async fn preview_compositing() -> Result<()> {
     let catalog = Catalog::new()?;
     let run = async |name: &str, a: Value| -> Result<Value> {
         let (handler, args) = catalog.resolve(name, a)?;
-        Ok(serde_json::to_value(editor.call(&handler, args).await?)?["content"][0].take())
+        let read_only = catalog.read_only(name, &args);
+        Ok(
+            serde_json::to_value(editor.call(&handler, args, read_only).await?)?["content"][0]
+                .take(),
+        )
     };
     run(
         "create_sprite",

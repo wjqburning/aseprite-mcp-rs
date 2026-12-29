@@ -1,5 +1,9 @@
 use super::*;
 use futures_util::{SinkExt, StreamExt};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot, watch},
@@ -29,7 +33,7 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub async fn new(port: u16) -> Self {
+    pub async fn new(port: u16, extension: PathBuf) -> Self {
         let (tx, state) = watch::channel(State {
             status: json!({"port":port,"listening":false,"connected":false}),
             tx: None,
@@ -51,7 +55,7 @@ impl Bridge {
                                     _=tx.closed()=>return,
                                     incoming=listener.accept()=>match incoming{
                                         Ok((socket,_))=>{
-                                            let result=connection(socket,port,&tx).await;
+                                            let result=connection(socket,port,&tx,&extension).await;
                                             let prev=tx.send_replace(idle(port));
                                             if let Err(e)=result && prev.tx.is_some(){eprintln!("live bridge: {e:#}");}
                                         }
@@ -117,7 +121,44 @@ async fn read(ws: &mut Socket) -> Result<String> {
         }
     }
 }
-async fn handshake(stream: TcpStream) -> Result<(Socket, Value)> {
+// Each peer proves access to the same private extension directory. Never send
+// runtime code or document requests until both one-use proofs are checked.
+async fn authenticate(ws: &mut Socket, extension: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = extension.symlink_metadata()?;
+    // SAFETY: geteuid reads the calling process identity and takes no pointers.
+    let uid = unsafe { libc::geteuid() };
+    ensure!(
+        dir.is_dir() && dir.mode() & 0o022 == 0 && dir.uid() == uid,
+        "unsafe bridge directory"
+    );
+    let mut ticket = tempfile::Builder::new()
+        .prefix(".mcp-auth-")
+        .rand_bytes(20)
+        .tempfile_in(extension)?;
+    let name = ticket
+        .path()
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("missing ticket name")?
+        .to_owned();
+    let proof = || -> Result<String> {
+        let mut bytes = [0; 32];
+        getrandom::fill(&mut bytes)?;
+        Ok(STANDARD.encode(bytes))
+    };
+    let server = proof()?;
+    let client = proof()?;
+    writeln!(ticket, "{server}\n{client}")?;
+    send(ws, format!("AUTH\n{name}\n{server}")).await?;
+    ensure!(
+        read(ws).await? == format!("PROOF\n{client}"),
+        "bridge authentication failed"
+    );
+    ticket.close()?;
+    Ok(())
+}
+async fn handshake(stream: TcpStream, extension: &Path) -> Result<(Socket, Value)> {
     let host = stream.local_addr()?.to_string();
     let check = move |req: &Request, response: Response| {
         let h = req.headers();
@@ -141,9 +182,10 @@ async fn handshake(stream: TcpStream) -> Result<(Socket, Value)> {
         .max_frame_size(Some(32 << 20));
     let mut ws = accept_hdr_async_with_config(stream, check, Some(cfg)).await?;
     ensure!(
-        read(&mut ws).await?.starts_with("HELLO\n"),
-        "expected HELLO"
+        read(&mut ws).await? == "HELLO 2",
+        "expected authenticated bridge v2"
     );
+    authenticate(&mut ws, extension).await?;
     send(&mut ws, format!("RUNTIME\n{}", editor::RUNTIME)).await?;
     let msg = read(&mut ws).await?;
     let mut r = decode(
@@ -157,8 +199,13 @@ async fn handshake(stream: TcpStream) -> Result<(Socket, Value)> {
 
 // A fresh queue belongs to each connection. Never replay an outstanding edit
 // after disconnect, timeout or cancellation.
-async fn connection(stream: TcpStream, port: u16, state: &watch::Sender<State>) -> Result<()> {
-    let (mut ws, info) = timeout(Duration::from_secs(10), handshake(stream)).await??;
+async fn connection(
+    stream: TcpStream,
+    port: u16,
+    state: &watch::Sender<State>,
+    extension: &Path,
+) -> Result<()> {
+    let (mut ws, info) = timeout(Duration::from_secs(10), handshake(stream, extension)).await??;
     let (tx, mut rx) = mpsc::channel::<Call>(1);
     state.send_replace(State {
         status: json!({"port":port,"connected":true,"listening":true,"aseprite":info}),
@@ -205,7 +252,8 @@ async fn live_protocol() -> Result<()> {
         .await?
         .local_addr()?
         .port();
-    let b = Bridge::new(port).await;
+    let root = tempfile::tempdir()?;
+    let b = Bridge::new(port, root.path().to_owned()).await;
     let url = format!("ws://127.0.0.1:{port}");
     let request = |origin: &str| -> Result<_> {
         let mut req = url.as_str().into_client_request()?;
@@ -216,9 +264,27 @@ async fn live_protocol() -> Result<()> {
         for origin in [&url.replace("ws:","http:"),"https://example.org","ws://127.0.0.1:1"]{
             assert!(matches!(connect_async(request(origin)?).await,Err(Error::Http(r)) if r.status()==403));
         }
+        for greeting in ["HELLO\n1.3","HELLO 2"] {
+            let (mut ws,_) = connect_async(request(&url)?).await?;
+            ws.send(Message::text(greeting)).await?;
+            if greeting == "HELLO 2" {
+                assert!(ws.next().await.unwrap()?.to_text()?.starts_with("AUTH\n"));
+                ws.send(Message::text("PROOF\nwrong")).await?;
+            }
+            assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+            assert!(!b.connected());
+        }
         let (mut ws,_) = connect_async(request(&url)?).await?;
-        ws.send(Message::text("HELLO\n1.3")).await?;
+        ws.send(Message::text("HELLO 2")).await?;
+        let auth=ws.next().await.unwrap()?.into_text()?;
+        let (name,server)=auth.strip_prefix("AUTH\n").unwrap().split_once('\n').unwrap();
+        let path=root.path().join(name);
+        let contents=std::fs::read_to_string(&path)?;
+        let (first,second)=contents.trim_end().split_once('\n').unwrap();
+        assert_eq!(server,first);
+        ws.send(Message::text(format!("PROOF\n{second}"))).await?;
         assert!(ws.next().await.unwrap()?.to_text()?.starts_with("RUNTIME\n"));
+        assert!(!path.exists());
         ws.send(Message::text("READY\n{\"ok\":true,\"result\":{\"mode\":\"live\"}}")).await?;
         while !b.connected(){tokio::task::yield_now().await;}
         let call=b.call(json!({"tool":"app_state","args":{}}).to_string(),Duration::from_secs(3));
