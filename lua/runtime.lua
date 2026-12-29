@@ -3,7 +3,7 @@
 -- runner.lua) or inside the GUI through the bridge extension. Rust resolves
 -- grouped tools to individual operations before calling a Lua handler.
 
-local MCP = { version = "0.7.5", mode = "batch", handlers = {} }
+local MCP = { version = "0.7.6", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)
@@ -377,6 +377,20 @@ end
 MCP.ctx = { touched = {} }
 MCP.last_selection = {}
 
+-- Retain the version actually opened or saved across lazy server reconnects.
+-- Looking at an already open tab must never acknowledge a newer disk version.
+local documents = rawget(_G, "__aseprite_mcp_documents") or {}
+local function remember(spr, input, flat)
+  local doc = {source=input}
+  -- Compare against the editor's actual defaults, including localized names.
+  -- An RGB/gray PNG cannot carry a separately edited working palette.
+  if flat then
+    doc.png = {grid=spr.gridBounds, layerName=spr.layers[1].name, mode=spr.colorMode}
+    if spr.colorMode ~= ColorMode.INDEXED then doc.png.palette = Palette(spr.palettes[1]) end
+  end
+  documents[spr.id] = doc
+end
+
 local function touch(spr)
   MCP.ctx.touched[spr] = true
   return spr
@@ -410,8 +424,16 @@ local function resolve_sprite(ref)
   local opened = find_open(false)
   if opened then return opened end
   if app.fs.isFile(ref) then
+    local input = MCP.ctx.input
+    local existing = {}
+    if input then
+      for _, tab in ipairs(app.sprites) do existing[tab.id] = true end
+    end
     local s = app.open(ref)
     if not s then fail("Aseprite could not open '%s'", ref) end
+    if MCP.mode == "batch" or (input and not existing[s.id] and norm_path(input.file) == want) then
+      remember(s, input, app.fs.fileExtension(ref):lower() == "png")
+    end
     app.sprite = s
     return s
   end
@@ -1073,12 +1095,55 @@ local function discard_created(spr)
   if spr and spr.isValid then spr:close() end
 end
 
+-- Anchors and cues are separate sprite properties, both keyed by (frame, name).
+local anchorTrack = {key="aseprite-mcp-go/anchors", field="points", label="anchor"}
+local eventTrack = {key="aseprite-mcp-go/events", field="events", label="event"}
+
+local function has_metadata(obj)
+  return nonempty(obj.data) or (obj.color and obj.color.alpha > 0) or props_out(obj)
+end
+
+local function flat_png(spr)
+  local png = documents[spr.id] and documents[spr.id].png
+  if not png or png.grid ~= spr.gridBounds or spr.useLayerUuids or
+     png.mode ~= spr.colorMode or (png.palette and png.palette ~= spr.palettes[1]) or
+     #spr.frames ~= 1 or #spr.layers ~= 1 or #spr.tags > 0 or #spr.slices > 0 or
+     #spr.tilesets > 0 or has_metadata(spr) or spr.pixelRatio.width ~= 1 or
+     spr.pixelRatio.height ~= 1 or math.abs(spr.frames[1].duration - 0.1) > 0.0001 or
+     spr.properties(anchorTrack.key)[anchorTrack.field] or spr.properties(eventTrack.key)[eventTrack.field] then
+    return false
+  end
+  local layer = spr.layers[1]
+  if layer.isGroup or layer.isTilemap or layer.isReference or not layer.isVisible or
+     not layer.isEditable or layer.isContinuous or layer.opacity ~= 255 or
+     layer.blendMode ~= BlendMode.NORMAL or has_metadata(layer) or
+     layer.name ~= png.layerName then
+    return false
+  end
+  local cel = layer:cel(1)
+  return not cel or (cel.opacity == 255 and cel.zIndex == 0 and not has_metadata(cel) and
+    cel.position.x >= 0 and cel.position.y >= 0 and cel.position.x + cel.image.width <= spr.width and
+    cel.position.y + cel.image.height <= spr.height)
+end
+
 local pending_save
 local function save_document(spr, file, field, copy)
   local path = MCP.ctx.stage[field] or file
   if path ~= file then expect_files(file, #spr.frames) end
   if copy then return spr:saveCopyAs(path) end
+  local ext = app.fs.fileExtension(file):lower()
+  -- Staged frame sequences are rejected by Rust after validating all output names.
+  if ext ~= "ase" and ext ~= "aseprite" and not (ext == "png" and flat_png(spr)) and
+     not (path ~= file and single_image[ext] and #spr.frames > 1) then
+    fail("Save as .aseprite to preserve editable data. For an image use export_assets or copy=true with a different file")
+  end
   if path ~= file and MCP.mode == "live" then
+    if norm_path(spr.filename) == norm_path(file) and (spr.hasAssociatedFile or MCP.ctx.revision) then
+      local source = documents[spr.id] and documents[spr.id].source
+      if not source or norm_path(source.file) ~= norm_path(file) or source.revision ~= MCP.ctx.revision then
+        fail("File changed on disk or original version unknown. Save as a new .aseprite file")
+      end
+    end
     if spr:saveCopyAs(path) == false then fail("Save failed for " .. file) end
     pending_save = {id=spr.id, previous=spr.filename, file=file, token=path, created=MCP.ctx.created}
     MCP.ctx.pendingSave = path
@@ -1104,6 +1169,7 @@ handler("finish_save", false, function(a)
   local path = app.fs.joinPath(a.dir,app.fs.fileName(p.file))
   if spr:saveAs(path) == false or spr.isModified then fail("Could not finalize save") end
   spr.filename = p.file
+  remember(spr, {file=p.file, revision=a.revision}, app.fs.fileExtension(p.file):lower() == "png")
   return MCP.sprite_summary(spr)
 end)
 
@@ -1115,7 +1181,13 @@ function MCP.dispatch(reqText)
   local args = req.args or {}
   if req.tool ~= "finish_save" then pending_save = nil end
   MCP.ctx = { touched = {}, output = {}, args = args, inCall = true, stage = args._stage or {} }
-  args._stage = nil
+  MCP.ctx.input, MCP.ctx.revision = req.input, args._revision
+  args._stage, args._revision = nil, nil
+  if MCP.mode == "live" and next(documents) then
+    local open = {}
+    for _, spr in ipairs(app.sprites) do open[spr.id] = true end
+    for id in pairs(documents) do if not open[id] then documents[id] = nil end end
+  end
   local tb
   local mutates = h.mutates
   if type(mutates) == "function" then mutates = mutates(args) end
@@ -1324,6 +1396,7 @@ handler("new_sprite", false, function(a)
   local mode = COLOR_MODES[(a.colorMode or "rgb"):lower()]
   if not mode then fail("colorMode must be rgb, gray or indexed") end
   local spr = created_sprite(Sprite(a.width or 32, a.height or 32, mode))
+  remember(spr, nil, true)
   if a.frames and a.frames > 1 then
     for i = 2, a.frames do spr:newEmptyFrame(i) end
   end
@@ -1337,7 +1410,10 @@ handler("new_sprite", false, function(a)
     local img = cel.image:clone()
     img:clear(MCP.pixel(img, a.background, spr))
     cel.image = img
-    if a.backgroundLayer then app.command.BackgroundFromLayer() end
+    if a.backgroundLayer then
+      app.command.BackgroundFromLayer()
+      documents[spr.id].png.layerName = spr.layers[1].name
+    end
   end
   if a.layerName then spr.layers[1].name = a.layerName end
   local saved
@@ -1662,10 +1738,6 @@ end)
 ----------------------------------------------------------------------
 -- Handlers: frames
 ----------------------------------------------------------------------
-
--- Anchors and cues are separate sprite properties, both keyed by (frame, name).
-local anchorTrack = {key="aseprite-mcp-go/anchors", field="points", label="anchor"}
-local eventTrack = {key="aseprite-mcp-go/events", field="events", label="event"}
 
 local function read_track(spr, track)
   local raw = spr.properties(track.key)[track.field]
@@ -4172,6 +4244,10 @@ handler("properties", function(a) return a.action ~= "get" end, function(a)
   elseif act ~= "get" then
     fail("action must be get, set, delete or replace")
   end
+  if key and act ~= "get" and documents[spr.id] then
+    -- Plugin namespaces cannot be enumerated through obj.properties.
+    documents[spr.id].png = nil
+  end
   return { target = a.target or "sprite", pluginKey = key, properties = props_table(P()) }
 end)
 
@@ -4196,6 +4272,7 @@ end
 function MCP.start_events()
   if not app.isUIAvailable then return end
   -- Drop listeners left by a previous runtime load (the bridge reloads it on reconnect).
+  rawset(_G, "__aseprite_mcp_documents", documents)
   local old = rawget(_G, "__aseprite_mcp_listeners")
   if old then
     for _, l in ipairs(old) do l.events:off(l.id) end

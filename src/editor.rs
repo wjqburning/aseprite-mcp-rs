@@ -266,11 +266,21 @@ impl Editor {
         }
         let handler = if closing { "save_sprite" } else { name };
         let mut writes = writes::Writes::begin(handler, &mut a, mode == "live", read_only)?;
-        if mode == "live" && (writes.has_outputs() || a["filename"].is_string()) {
-            let tabs = self.invoke("list_sprites", mode, &json!({}), true).await?;
+        let check_tabs = writes.has_outputs() || a["filename"].is_string();
+        if check_tabs && (mode == "live" || self.live.connected()) {
+            let tabs = self
+                .invoke("list_sprites", "live", &json!({}), true)
+                .await?;
             writes.protect_open(handler, &a, &tabs["result"])?;
         }
         let mut reply = self.invoke(handler, mode, &a, read_only).await?;
+        // The editor may have connected or opened the target while batch rendered.
+        if mode == "batch" && check_tabs && self.live.connected() {
+            let tabs = self
+                .invoke("list_sprites", "live", &json!({}), true)
+                .await?;
+            writes.protect_open(handler, &a, &tabs["result"])?;
+        }
         let token = reply.as_object_mut().and_then(|o| o.remove("pendingSave"));
         let mut saved = match writes.verify(handler, reply) {
             Ok(saved) => saved,
@@ -288,7 +298,8 @@ impl Editor {
             // Only acknowledge the live save after publication. Never save back
             // through a staging file that may now be linked to a published file.
             let dir = tempfile::tempdir().context("Files written, cannot finalize live tab")?;
-            let request = json!({"token":token,"dir":dir.path()});
+            let request =
+                json!({"token":token,"dir":dir.path(),"revision":writes.published_revision()?});
             let mut reply = self
                 .invoke("finish_save", mode, &request, false)
                 .await
@@ -319,8 +330,18 @@ impl Editor {
         args: &Value,
         read_only: bool,
     ) -> Result<Value> {
-        let body = serde_json::to_string(&json!({"tool":name,"args":args,"readOnly":read_only}))?;
+        let mut request = json!({"tool":name,"args":args,"readOnly":read_only});
         if mode == "live" {
+            let source = if name == "open_sprite" {
+                &args["file"]
+            } else {
+                &args["sprite"]
+            };
+            if let Some(path) = source.as_str().map(Path::new).filter(|p| p.is_absolute())
+                && let Some(revision) = writes::input_revision(path)
+            {
+                request["input"] = json!({"file":path,"revision":revision});
+            }
             let limit = if name == "ask_user" {
                 seconds(args, "timeoutSeconds", Duration::from_secs(300))?
                     .checked_add(Duration::from_secs(15))
@@ -328,13 +349,16 @@ impl Editor {
             } else {
                 self.live_timeout
             };
-            return self.live.call(body, limit).await;
+            return self
+                .live
+                .call(serde_json::to_string(&request)?, limit)
+                .await;
         }
         let tmp = tempfile::tempdir()?;
         let d = tmp.path();
         fs::write(d.join("runtime.lua"), RUNTIME)?;
         fs::write(d.join("runner.lua"), include_bytes!("../lua/runner.lua"))?;
-        fs::write(d.join("request.json"), body)?;
+        fs::write(d.join("request.json"), serde_json::to_vec(&request)?)?;
         let mut params = Vec::new();
         for (key, file) in [
             ("runtime", "runtime.lua"),

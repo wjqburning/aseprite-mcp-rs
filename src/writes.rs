@@ -8,12 +8,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Stamp {
     dev: u64,
     inode: u64,
     bytes: u64,
-    modified: std::time::SystemTime,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+impl Stamp {
+    // Lua numbers cannot represent all inode numbers or nanosecond timestamps.
+    fn revision(&self) -> String {
+        format!(
+            "{}:{}:{}:{:?}:{:?}",
+            self.dev, self.inode, self.bytes, self.modified, self.changed
+        )
+    }
+}
+pub fn input_revision(path: &Path) -> Option<String> {
+    stamp(path).ok().flatten().map(|s| s.revision())
 }
 fn stamp(path: &Path) -> Result<Option<Stamp>> {
     match path.symlink_metadata() {
@@ -23,7 +36,8 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
                 dev: m.dev(),
                 inode: m.ino(),
                 bytes: m.len(),
-                modified: m.modified()?,
+                modified: (m.mtime(), m.mtime_nsec()),
+                changed: (m.ctime(), m.ctime_nsec()),
             }))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -57,6 +71,7 @@ struct Target {
 struct Product {
     src: PathBuf,
     dest: PathBuf,
+    before: Option<Stamp>,
     backup: Option<tempfile::NamedTempFile>,
 }
 
@@ -72,10 +87,15 @@ impl Target {
             let src = entry.path();
             validate(&src, None)?;
             let dest = self.path.with_file_name(entry.file_name());
-            stamp(&dest)?;
+            let before = if dest == self.path {
+                self.before.clone()
+            } else {
+                stamp(&dest)?
+            };
             products.push(Product {
                 src,
                 dest,
+                before,
                 backup: None,
             });
         }
@@ -126,7 +146,12 @@ fn distinct(left: &Path, right: &Path) -> Result<()> {
 // outside the staging directories so a failed restore can be recovered.
 fn publish(products: &mut [Product]) -> Result<()> {
     for p in products.iter_mut() {
-        if stamp(&p.dest)?.is_some() {
+        ensure!(
+            stamp(&p.dest)? == p.before,
+            "File changed on disk: {}",
+            p.dest.display()
+        );
+        if p.before.is_some() {
             let backup = tempfile::NamedTempFile::new_in(
                 p.dest.parent().context("missing output directory")?,
             )?;
@@ -137,11 +162,15 @@ fn publish(products: &mut [Product]) -> Result<()> {
     }
     for i in 0..products.len() {
         let p = &products[i];
-        let write = if p.backup.is_some() {
-            fs::rename(&p.src, &p.dest)
-        } else {
-            fs::hard_link(&p.src, &p.dest)
-        };
+        let write = stamp(&p.dest).and_then(|current| {
+            ensure!(current == p.before, "File changed on disk");
+            if p.backup.is_some() {
+                fs::rename(&p.src, &p.dest)?;
+            } else {
+                fs::hard_link(&p.src, &p.dest)?;
+            }
+            Ok(())
+        });
         if let Err(e) = write {
             let mut message = format!("Failed to publish {}: {e}", p.dest.display());
             for old in products[..i].iter_mut().rev() {
@@ -168,6 +197,7 @@ fn publish(products: &mut [Product]) -> Result<()> {
 
 #[derive(Default)]
 pub struct Writes {
+    live: bool,
     outputs: Vec<Target>,
     writeback: Option<Target>,
     sequence: bool,
@@ -202,6 +232,7 @@ impl Writes {
 
     pub fn begin(name: &str, a: &mut Value, live: bool, read_only: bool) -> Result<Self> {
         let mut w = Self {
+            live,
             sequence: name == "export" || (name == "save_sprite" && a["copy"] == true),
             ..Self::default()
         };
@@ -219,12 +250,19 @@ impl Writes {
         for &field in fields {
             if let Some(p) = a[field].as_str() {
                 let path = Path::new(p);
-                let staged = matches!(name, "export" | "export_sprite_sheet")
-                    || (matches!(
-                        name,
-                        "save_sprite" | "new_sprite" | "duplicate_sprite" | "import_sprite_sheet"
-                    ) && (live || !output::native(path)));
+                let staged = matches!(
+                    name,
+                    "export"
+                        | "export_sprite_sheet"
+                        | "save_sprite"
+                        | "new_sprite"
+                        | "duplicate_sprite"
+                        | "import_sprite_sheet"
+                );
                 let target = w.target(path, staged)?;
+                if live && name == "save_sprite" && !w.sequence {
+                    a["_revision"] = json!(target.before.as_ref().map(Stamp::revision));
+                }
                 if let Some(first) = w.outputs.first() {
                     distinct(&first.path, &target.path)?;
                 }
@@ -245,7 +283,7 @@ impl Writes {
             && Path::new(p).is_absolute()
         {
             let path = Path::new(p);
-            let target = w.target(path, !output::native(path))?;
+            let target = w.target(path, true)?;
             // Resolve the same parent for the editor, directory lock and publisher.
             // Keep the basename intact so a symlink cannot redirect the write.
             let key = if a["filename"].is_string() {
@@ -262,17 +300,42 @@ impl Writes {
             }
             w.writeback = Some(target);
         }
+        if (w.sequence || name == "export_sprite_sheet")
+            && let Some(source) = a["sprite"]
+                .as_str()
+                .map(Path::new)
+                .filter(|p| p.is_absolute())
+        {
+            let source = source.canonicalize().unwrap_or_else(|_| source.to_owned());
+            for output in &w.outputs {
+                distinct(&source, &output.path)?;
+            }
+            w.protected.push(source);
+        }
         Ok(w)
     }
 
     pub fn has_outputs(&self) -> bool {
-        !self.outputs.is_empty()
+        !self.outputs.is_empty() || self.writeback.is_some()
+    }
+
+    pub fn published_revision(&mut self) -> Result<String> {
+        let target = self
+            .outputs
+            .first_mut()
+            .context("missing document output")?;
+        // Dropping a staging hard link changes ctime. Keep the directory lock.
+        drop(target.stage.take());
+        Ok(stamp(&target.path)?
+            .context("Published file disappeared")?
+            .revision())
     }
 
     // Check named destinations before creating a tab or writing a non-staged
     // output. Numbered exports also need a check of the actual product names.
     pub fn protect_open(&mut self, name: &str, args: &Value, tabs: &Value) -> Result<()> {
-        let binding = name == "set_sprite_properties" || (name == "save_sprite" && !self.sequence);
+        let binding = self.live
+            && (name == "set_sprite_properties" || (name == "save_sprite" && !self.sequence));
         for tab in tabs.as_array().context("missing open documents")? {
             let file = Path::new(tab["filename"].as_str().context("missing filename")?);
             if !file.is_absolute() {
@@ -286,13 +349,23 @@ impl Writes {
                 }
                 _ => false,
             };
-            if !(binding && owner) {
+            if binding && owner {
+                if let Some(dest) = args["file"].as_str().map(Path::new)
+                    && dest != file
+                    && aliases(dest, file)
+                {
+                    anyhow::bail!("Output aliases an open sprite: {}", dest.display());
+                }
+            } else {
                 self.protected
                     .push(file.canonicalize().unwrap_or_else(|_| file.to_owned()));
             }
         }
         for output in &self.outputs {
             self.check_open(&output.path)?;
+        }
+        if let Some(target) = &self.writeback {
+            self.check_open(&target.path)?;
         }
         if let Some(file) = args["filename"].as_str() {
             self.check_open(Path::new(file))?;
@@ -451,9 +524,11 @@ fn failed_publication_restores_old_files_and_removes_new_ones() -> Result<()> {
     let mut products = ["old", "new", "missing"].map(|name| Product {
         src: dir.path().join(format!("stage-{name}")),
         dest: dir.path().join(name),
+        before: None,
         backup: None,
     });
     fs::write(&products[0].dest, b"original")?;
+    products[0].before = stamp(&products[0].dest)?;
     fs::write(&products[0].src, b"overwrite")?;
     fs::write(&products[1].src, b"create")?;
     let err = publish(&mut products).unwrap_err();
@@ -465,12 +540,31 @@ fn failed_publication_restores_old_files_and_removes_new_ones() -> Result<()> {
 }
 
 #[test]
+fn reject_changes_during_render() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for exists in [false, true] {
+        let file = dir.path().join("art.png");
+        if exists {
+            fs::write(&file, b"original")?;
+        }
+        let mut args = json!({"sprite":file});
+        let w = Writes::begin("draw", &mut args, false, false)?;
+        fs::write(args["_stage"]["writeback"].as_str().unwrap(), b"render")?;
+        fs::write(&file, b"external")?;
+        let err = w.verify("draw", json!({"saved":[file]})).unwrap_err();
+        assert!(err.to_string().contains("changed on disk"));
+        assert_eq!(fs::read(&file)?, b"external");
+    }
+    Ok(())
+}
+
+#[test]
 fn verify_write_not_just_presence() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("out.aseprite");
     std::fs::write(&file, b"old")?;
-    let w = Writes::begin("save_sprite", &mut json!({"file":file}), false, false)?;
-    let verify = || w.verify("save_sprite", json!({"result":{"saved":file}}));
+    let before = stamp(&file)?;
+    let verify = || validate(&file, before.as_ref());
     assert!(
         verify()
             .unwrap_err()

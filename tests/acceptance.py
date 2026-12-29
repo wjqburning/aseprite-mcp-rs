@@ -125,7 +125,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.7.5"
+    assert status["batch"]["runtime"] == "0.7.6"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:
@@ -295,6 +295,45 @@ def output_checks(edit, root):
         fails("distinct", edit, "export_assets", operation=dict(kind="sheet",
             textureFilename=str(first), dataFilename=str(data)))
         assert first.read_bytes() == image
+
+
+def document_checks(c, root):
+    png = root / "editable.png"
+    c.call("create_sprite", backend="batch", operation=dict(kind="blank", file=str(png),
+           width=4, height=4, background="#ffaa00"))
+    before = png.read_bytes()
+
+    def edit(tool, **args):
+        return c.call(tool, backend="batch", sprite=str(png), **args)
+
+    for tool, operation in [
+        ("edit_layers", dict(kind="update", layer=1, visible=False)),
+        ("edit_layers", dict(kind="update", layer=1, opacity=120)),
+        ("edit_layers", dict(kind="add", name="draft")),
+        ("edit_cels", dict(kind="update", frame=1, layer=1, data="note")),
+        ("edit_tags_and_slices", dict(kind="add_tag", name="solo", **{"from":1,"to":1})),
+        ("edit_metadata", dict(kind="sprite", data="draft")),
+        ("edit_metadata", dict(kind="sprite", gridBounds=bounds(0,0,2,2))),
+        ("edit_palette", dict(kind="entries", action="add", colors=["#010203"])),
+        ("edit_metadata", dict(kind="properties", action="set", pluginKey="test", values={"a":1})),
+    ]:
+        fails("Save as .aseprite", edit, tool, operation=operation)
+        assert png.read_bytes() == before
+    fails("Save as .aseprite", edit, "apply_batch", operations=[
+        op("draw.pixels", pixels=[dict(x=0,y=0,color="#ff0000")]),
+        op("edit_layers.update", layer=1, visible=False)])
+    fails("distinct", edit, "save_sprite", copy=True, file=str(png))
+    fails("distinct", edit, "export_assets", operation=dict(kind="image", file=str(png)))
+    assert png.read_bytes() == before
+    native = root / "editable.aseprite"
+    edit("save_sprite", file=str(native))
+    c.call("edit_layers", backend="batch", sprite=str(native),
+           operation=dict(kind="update", layer=1, visible=False))
+    info = c.call("inspect_sprite", backend="batch", sprite=str(native), operation=dict(kind="info"))
+    assert not info["layers"][0]["visible"]
+    fails("Save as .aseprite", c.call, "save_sprite", backend="batch", sprite=str(native), file=str(png))
+    assert png.read_bytes() == before
+    print("Flat PNG writeback, metadata, same-file exports and native recovery passed")
 
 
 def scope_checks(c, root):
@@ -1280,6 +1319,70 @@ def live_creation_checks(live, root):
     print("Live creation rollback, rename failure and independent sheet import passed")
 
 
+def live_document_checks(c, live, root):
+    png = root / "live-flat.png"
+    sid = live("create_sprite", operation=dict(kind="blank", file=str(png),
+               width=4, height=4, background="#ffaa00"))["id"]
+    try:
+        before = png.read_bytes()
+        live("edit_layers", sprite=sid, operation=dict(kind="add", name="draft"))
+        live("draw", sprite=sid, operation=dict(kind="pixels", layer="draft",
+             pixels=[dict(x=0,y=0,color="#00ff88")]))
+        live("edit_layers", sprite=sid, operation=dict(kind="update", layer="draft", visible=False))
+        fails("Save as .aseprite", live, "save_sprite", sprite=sid)
+        fails("Save as .aseprite", live, "close_sprite", sprite=sid, save=True)
+        assert png.read_bytes() == before
+        preview = root / "flat-copy.png"
+        live("save_sprite", sprite=sid, copy=True, file=str(preview))
+        info = live("inspect_sprite", sprite=sid, operation=dict(kind="info"))
+        assert preview.is_file() and info["modified"] and info["filename"] == str(png)
+        work = root / "layered.aseprite"
+        live("save_sprite", sprite=sid, file=str(work))
+        draft = c.call("inspect_sprite", backend="batch", sprite=str(work),
+                       operation=dict(kind="pixels", layer="draft", format="hex", rect=bounds(0,0)))
+        assert draft["rows"] == [["#00ff88ff"]] and png.read_bytes() == before
+    finally:
+        live("close_sprite", sprite=sid, discardChanges=True)
+
+    path = root / "conflict.aseprite"
+    replacement = root / "external.aseprite"
+    for file, color in [(path,"#000000"), (replacement,"#00ff00")]:
+        c.call("create_sprite", backend="batch", operation=dict(kind="blank", file=str(file),
+               width=4, height=4, background=color))
+    alias = root / "alias.aseprite"
+    os.link(path, alias)
+    sid = live("open_sprite", file=str(path))["id"]
+    try:
+        def pixel(backend, ref):
+            return c.call("inspect_sprite", backend=backend, sprite=ref, operation=dict(
+                kind="pixels", format="hex", rect=bounds(0,0)))["rows"][0][0]
+
+        stroke = dict(kind="pixels", pixels=[dict(x=0,y=0,color="#ff0000")])
+        live("draw", sprite=sid, operation=stroke)
+        for ref in (path, alias):
+            fails("open sprite", c.call, "draw", backend="batch", sprite=str(ref), operation=stroke)
+            fails("open sprite", c.call, "save_sprite", backend="batch", sprite=str(replacement),
+                  copy=True, file=str(ref))
+        assert pixel("batch", str(path)) == "#000000ff" and pixel("live", sid) == "#ff0000ff"
+        live("save_sprite", sprite=sid)
+        assert pixel("batch", str(path)) == "#ff0000ff"
+        live("edit_metadata", sprite=sid, operation=dict(kind="sprite", data="unsaved"))
+        os.replace(replacement, path)
+        external = path.read_bytes()
+        assert live("open_sprite", file=str(path))["id"] == sid
+        fails("changed on disk", live, "save_sprite", sprite=sid, file=str(path))
+        fails("changed on disk", live, "close_sprite", sprite=sid, save=True)
+        info = live("inspect_sprite", sprite=sid, operation=dict(kind="info"))
+        assert info["modified"] and info["data"] == "unsaved"
+        recovered = root / "rescued.aseprite"
+        live("save_sprite", sprite=sid, file=str(recovered))
+        assert path.read_bytes() == external and pixel("batch", str(path)) == "#00ff00ff"
+        assert pixel("batch", str(recovered)) == "#ff0000ff"
+    finally:
+        live("close_sprite", sprite=sid, discardChanges=True)
+    print("Live hidden artwork, open-file conflicts, external replacement and Save As passed")
+
+
 def live_checks(c, root, baseline=()):
     def live(tool, /, **args):
         return c.call(tool, backend="live", **args)
@@ -1287,6 +1390,7 @@ def live_checks(c, root, baseline=()):
     assert live("inspect_editor", operation=dict(kind="state"))["ui"]
     assert live("inspect_editor", operation=dict(kind="sprites")) == list(baseline), "unexpected editor documents"
     live_creation_checks(live, root)
+    live_document_checks(c, live, root)
     live_edit_guards(live, root)
     live_scope_checks(live, root, baseline)
     live_indexed(live, root)
@@ -1318,6 +1422,10 @@ def live_checks(c, root, baseline=()):
         fails("invalid output file", live, "close_sprite", sprite=sid, save=True)
         assert live("inspect_sprite", sprite=sid, operation=dict(kind="info"))["data"] == "retained"
         target.rmdir()
+        fails("changed on disk", live, "close_sprite", sprite=sid, save=True)
+        assert not target.exists()
+        target = root / "recovered.aseprite"
+        live("save_sprite", sprite=sid, file=str(target))
         live("close_sprite", sprite=sid, save=True)
         sid = None
         assert c.call("inspect_sprite",backend="batch",sprite=str(target),operation=dict(kind="info"))["data"] == "retained"
@@ -1368,22 +1476,33 @@ def live_checks(c, root, baseline=()):
 def reconnect_checks(binary, folder, baseline=()):
     # Retain an unsaved document across clean server exits and close another
     # before reconnecting. The latter used to crash Aseprite in Events_off.
+    persisted = folder / "reconnect.aseprite"
     with session(binary, folder, True) as c:
         assert wait_for_editor(c)
         assert c.call("inspect_editor", backend="live", operation=dict(kind="sprites")) == list(baseline)
         sid = c.call("create_sprite", backend="live", operation=dict(kind="blank", width=12, height=12, layerName="QA-retain"))["id"]
         c.call("draw", backend="live", sprite=sid, operation=dict(kind="pixels", pixels=[dict(x=3, y=3, color="#ffcc12")]))
+        saved_id = c.call("create_sprite", backend="live", operation=dict(kind="blank",
+                          width=4, height=4, file=str(persisted)))["id"]
     for attempt in range(3):
         with session(binary, folder, True) as c:
             assert wait_for_editor(c), "editor did not reconnect"
             docs = c.call("inspect_editor", backend="live", operation=dict(kind="sprites"))
-            assert test_documents(docs, baseline) == [sid]
+            assert sorted(test_documents(docs, baseline)) == sorted([sid, saved_id])
             assert not next(s for s in docs if s["id"] == sid)["hasFile"]
             pixel = c.call("inspect_sprite", backend="live", sprite=sid, operation=dict(kind="pixels", format="hex", rect=bounds(3, 3)))["rows"][0][0]
             assert pixel == "#ffcc12ff"
+            if attempt == 0:
+                c.call("save_sprite", backend="live", sprite=saved_id)
+                c.call("edit_metadata", backend="live", sprite=saved_id, operation=dict(kind="sprite", data="draft"))
+                persisted.rename(folder / "moved.aseprite")
+            else:
+                fails("changed on disk", c.call, "save_sprite", backend="live", sprite=saved_id)
+                assert not persisted.exists()
             temp = c.call("create_sprite", backend="live", operation=dict(kind="blank", width=4, height=4))["id"]
             c.call("close_sprite", backend="live", sprite=temp, discardChanges=True)
             if attempt == 2:
+                c.call("close_sprite", backend="live", sprite=saved_id, discardChanges=True)
                 c.call("close_sprite", backend="live", sprite=sid, discardChanges=True)
             print(f"Reconnect {attempt+1} preserved the unsaved pixel")
     with session(binary, folder, True) as c:
@@ -1422,6 +1541,7 @@ def main():
                 assert (install / file).read_bytes() == (ROOT / "extension" / file).read_bytes()
             batch_checks(c, root)
             integrity_checks(c, root, binary)
+            document_checks(c, root)
             scope_checks(c, root)
             palette_checks(c, root)
             indexed_checks(c, root)

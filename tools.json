@@ -1664,7 +1664,7 @@
   {
     "name": "save_sprite",
     "title": "Save sprite",
-    "description": "Save a single document at its exact path. Use copy=true with a different file or export_assets for numbered frame sequences. Read files for the actual paths. Live outputs cannot overwrite another open sprite.",
+    "description": "Save one document at its exact path. Use .aseprite or .ase for editable data. Only simple single-layer, single-frame PNGs support image writeback. If the file changed or its version is unknown, save to a new .aseprite path. For flattened images or numbered frame sequences use copy=true with a different file or export_assets. Read files for actual paths.",
     "inputSchema": {
       "type": "object",
       "properties": {
