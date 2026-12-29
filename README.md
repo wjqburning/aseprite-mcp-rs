@@ -219,7 +219,12 @@ cargo test --locked
 ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
 ```
 
-The combined batch and live suite exercises all 89 original operations. It checks successful calls to 40 tools and rejected requests to `set_preference` and `write_clipboard` to protect personal settings and clipboard contents. Coverage is representative across options and file formats.
+**All 42 tools were called successfully** in tests of v0.7.9 with Aseprite 1.3.18.7 on macOS. The automated batch and live suite covers all 89 original operations and verifies successful calls to 40 tools. For the two tools below, the suite only checks that invalid requests are rejected. We tested their write operations separately to keep routine runs from changing personal settings or clipboard contents.
+
+- `set_preference` changed `general.show_full_path` in the live editor. We used `inspect_editor` to verify the new value and confirm that the original value was restored.
+- `write_clipboard` wrote UTF-8 text, wrote an image, and cleared the clipboard in batch mode. We verified each result using the macOS clipboard.
+
+The tests cover representative options and file formats.
 
 Regression tests cover failed saves, concurrent writers, source preservation, read-only batches, stale export files, frame placement and metadata, preview limits, linked cels through undo and redo, and failed close requests. Rust tests also reject unauthenticated connections and incomplete native saves.
 
