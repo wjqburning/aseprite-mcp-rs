@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 
 from acceptance import ROOT, SERVER, fails, session
@@ -12,9 +13,17 @@ def check_catalog(c, lazy):
     caps = c.info["capabilities"]
     assert "resources" in caps and "tools" in caps
     assert caps["extensions"]["io.modelcontextprotocol/skills"] == {}
-    expected = {t["name"] for t in json.loads((ROOT / "tools.json").read_text())}
-    assert len(expected) == 89
+    definitions = json.loads((ROOT / "tools.json").read_text())
+    expected = {t["name"] for t in definitions}
+    assert len(expected) == 42
     assert set(c.catalog) == expected | ({"mcp_lazy_lifetime"} if lazy else set())
+    identifier = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
+    for name in expected:
+        assert identifier.fullmatch(name) and ("_" in name or name in {"draw", "preview"}), name
+        schema = c.catalog[name]["inputSchema"]
+        for arm in schema["properties"].get("operation", {}).get("anyOf", []):
+            kind, = arm["properties"]["kind"]["enum"]
+            assert identifier.fullmatch(kind) and not kind.startswith(name + "_"), (name, kind)
     files = sorted(p for p in (ROOT / "skills").rglob("*") if p.is_file())
     assert len(files) == 6 and all(p.name == "SKILL.md" for p in files)
     listing = c.rpc("skills/list", {})
@@ -47,7 +56,7 @@ def check_catalog(c, lazy):
         fails("-32602" if c.discover else "-32002", c.rpc, "resources/read", {"uri": uri})
     for method in ["skills/list", "resources/list"]:
         fails("-32602", c.rpc, method, {"cursor": "invalid"})
-    print("Verified 6 skills and resources, manifests, URI errors and 89 tools",
+    print("Verified 6 skills and resources, manifests, URI errors and 42 tools",
           "via mcp-lazy" if lazy else "via server/discover" if c.discover else "via initialize")
 
 
@@ -102,10 +111,8 @@ def main():
         with session(binary, root, False) as c:
             check_catalog(c, args.lazy)
             if args.examples:
-                c.call("new_sprite", backend="batch", file="demo.aseprite",
-                       width=16, height=16, frames=3, layerName="ink")
-                c.call("draw_pixels", backend="batch", sprite="demo.aseprite",
-                       frame=3, layer="ink", pixels=[dict(x=8, y=5, color="#ff3300")])
+                c.call("create_sprite", backend="batch", operation=dict(kind="blank", file="demo.aseprite", width=16, height=16, frames=3, layerName="ink"))
+                c.call("draw", backend="batch", sprite="demo.aseprite", operation=dict(kind="pixels", frame=3, layer="ink", pixels=[dict(x=8, y=5, color="#ff3300")]))
                 check_examples(c, root)
 
 

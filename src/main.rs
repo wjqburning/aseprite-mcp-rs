@@ -54,51 +54,133 @@ fn present(mut v: Value) -> Reply {
 }
 struct Catalog {
     tools: Vec<Tool>,
+    handlers: HashMap<String, String>,
 }
 impl Catalog {
     fn new() -> Result<Self> {
         let mut tools: Vec<Tool> = serde_json::from_str(include_str!("../tools.json"))?;
         let mut names = std::collections::HashSet::new();
+        let mut handlers = HashMap::new();
         for t in &mut tools {
             if let Some(hint) = &mut t.annotations {
-                hint.idempotent_hint.get_or_insert(false);
+                hint.idempotent_hint
+                    .get_or_insert(hint.read_only_hint == Some(true));
             }
             ensure!(names.insert(t.name.clone()), "duplicate tool {}", t.name);
+            // Keep dispatch metadata local. Only the public names belong in tools/list.
+            let schema = std::sync::Arc::make_mut(&mut t.input_schema);
+            if let Some(op) = schema["properties"].get_mut("operation") {
+                for arm in op["anyOf"]
+                    .as_array_mut()
+                    .context("missing operation variants")?
+                {
+                    let handler = arm
+                        .as_object_mut()
+                        .context("expected variant")?
+                        .remove("x-handler")
+                        .context("missing operation handler")?;
+                    let kind = arm["properties"]["kind"]["enum"][0]
+                        .as_str()
+                        .context("missing kind")?;
+                    let key = format!("{}.{kind}", t.name);
+                    ensure!(
+                        handlers
+                            .insert(key.clone(), serde_json::from_value(handler)?)
+                            .is_none(),
+                        "duplicate operation {key}"
+                    );
+                }
+            } else if let Some(handler) = schema.remove("x-handler") {
+                handlers.insert(t.name.to_string(), serde_json::from_value(handler)?);
+            }
         }
-        Ok(Self { tools })
+        Ok(Self { tools, handlers })
     }
-    fn validate(&self, name: &str, args: &Value) -> Result<()> {
+    fn variants(tool: &Tool) -> Option<&[Value]> {
+        tool.input_schema["properties"]["operation"]["anyOf"]
+            .as_array()
+            .map(Vec::as_slice)
+    }
+
+    fn matches(variant: &Value, kind: &str) -> bool {
+        variant["properties"]["kind"]["enum"][0] == kind
+    }
+
+    fn validate(schema: &Value, args: &Value) -> Result<()> {
+        // Compile on demand so idle sessions retain just the catalog.
+        jsonschema::validator_for(schema)?
+            .validate(args)
+            .map_err(|e| anyhow::anyhow!("{:.300} at {}", e.to_string(), e.instance_path()))
+    }
+
+    fn resolve(&self, name: &str, mut args: Value) -> Result<(String, Value)> {
         let tool = self
             .tools
             .iter()
             .find(|t| t.name == name)
             .context("unknown tool")?;
-        // Compile only the requested schema so idle sessions retain just the catalog.
-        let validator = jsonschema::validator_for(&Value::Object((*tool.input_schema).clone()))?;
-        validator
-            .validate(args)
-            .map_err(|e| anyhow::anyhow!("{name}: {} at {}", e, e.instance_path()))?;
-        if name == "batch_operations" {
-            for (i, op) in args["operations"]
-                .as_array()
-                .context("missing operations")?
+        let mut schema = Value::Object((*tool.input_schema).clone());
+        if let Some(variants) = Self::variants(tool) {
+            // Validate just the chosen arm to report its precise field errors.
+            let kind = args["operation"]["kind"]
+                .as_str()
+                .with_context(|| format!("{name} requires operation.kind"))?;
+            let arm = variants
                 .iter()
+                .find(|v| Self::matches(v, kind))
+                .with_context(|| format!("unknown operation.kind '{kind:.80}' for {name}"))?;
+            schema["properties"]["operation"] = arm.clone();
+            let key = format!("{name}.{kind}");
+            Self::validate(&schema, &args).with_context(|| key.clone())?;
+            let handler = self
+                .handlers
+                .get(&key)
+                .context("missing operation handler")?
+                .clone();
+            let root = args.as_object_mut().context("expected object")?;
+            let operation = root.remove("operation").context("missing operation")?;
+            let Value::Object(mut fields) = operation else {
+                anyhow::bail!("expected operation object")
+            };
+            fields.remove("kind");
+            root.extend(fields);
+            return Ok((handler, args));
+        }
+        Self::validate(&schema, &args).with_context(|| name.to_owned())?;
+        if name == "apply_batch" {
+            for (i, op) in args["operations"]
+                .as_array_mut()
+                .context("missing operations")?
+                .iter_mut()
                 .enumerate()
             {
                 let key = op["tool"].as_str().context("missing tool")?;
                 let fields = &op["args"];
-                for k in ["sprite", "backend", "save", "fromSprite"] {
+                for k in ["kind", "sprite", "backend", "save", "fromSprite"] {
                     ensure!(
                         fields.get(k).is_none(),
                         "step {} ({key}): {k} cannot override batch scope",
                         i + 1
                     );
                 }
-                self.validate(key, fields)
+                // The batch enum restricts the allowed pairs. Resolve each through
+                // its normal schema so e.g. edit_layers.add cannot take frame fields.
+                let (group, kind) = key.split_once('.').context("expected tool.kind")?;
+                let mut step = fields.clone();
+                step["kind"] = json!(kind);
+                let (handler, _) = self
+                    .resolve(group, json!({"operation":step}))
                     .with_context(|| format!("step {} ({key})", i + 1))?;
+                op["handler"] = json!(handler);
             }
         }
-        Ok(())
+        Ok((
+            self.handlers
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| name.to_owned()),
+            args,
+        ))
     }
 }
 struct Server {
@@ -110,7 +192,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_skills().build())
           .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"),env!("CARGO_PKG_VERSION")))
-          .with_instructions("Auto uses an attached editor, otherwise batch. In batch, supply a sprite file. Edits save by default. Use backend=live for unsaved work. Coordinates are {x,y}, pixels are {x,y,color}. Frames and layers start at 1.")
+          .with_instructions("For grouped tools put the short kind and its fields inside operation. Keep shared backend, sprite and save at the top level where listed. In apply_batch use a qualified step ID such as draw.pixels in tool and put its fields in args. Auto uses an attached editor, otherwise batch. Batch edits require a sprite file and save by default. Use backend=live for unsaved work. Coordinates are {x,y}, pixels are {x,y,color}. Frames and layers start at 1.")
     }
     async fn list_skills(
         &self,
@@ -158,15 +240,15 @@ impl ServerHandler for Server {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let name = request.name.as_ref();
-        self.catalog
-            .validate(name, &args)
+        let (name, args) = self
+            .catalog
+            .resolve(&request.name, args)
             .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
         // Serialize the entire read/edit/save cycle, including the active canvas.
         let result = tokio::select! {
             biased;
             _=ctx.ct.cancelled()=>Err(anyhow::anyhow!("request cancelled")),
-            r=async{self.editor.lock().await.call(name,args).await}=>r
+            r=async{self.editor.lock().await.call(&name,args).await}=>r
         };
         Ok(result
             .unwrap_or_else(|e| Reply::error(vec![ContentBlock::text(format!("{e:#}"))]))
@@ -203,18 +285,41 @@ mod tests {
     #[test]
     fn contract() {
         let c = Catalog::new().unwrap();
-        assert_eq!(c.tools.len(), 89);
+        assert_eq!(c.tools.len(), 42);
         for args in [
             json!({"pixels":[[1,2,"red"]]}),
             json!({"pixels":[{"x":1,"color":"red"}]}),
             json!({"bogus":true}),
         ] {
-            assert!(c.validate("draw_pixels", &args).is_err());
+            let mut op = args;
+            op["kind"] = json!("pixels");
+            assert!(c.resolve("draw", json!({"operation":op})).is_err());
         }
         for t in &c.tools {
             let schema = Value::Object((*t.input_schema).clone());
+            assert!(!schema.to_string().contains("x-handler"));
             assert!(!schema.to_string().contains("\"items\":["));
             jsonschema::validator_for(&schema).unwrap();
+            let hints = t.annotations.as_ref().unwrap();
+            assert!(hints.read_only_hint.is_some() && hints.destructive_hint.is_some());
+            assert_eq!(
+                hints.open_world_hint,
+                Some(matches!(
+                    t.name.as_ref(),
+                    "run_cli" | "run_lua" | "run_command"
+                ))
+            );
+            if let Some(arms) = Catalog::variants(t) {
+                let mut kinds = std::collections::HashSet::new();
+                for arm in arms {
+                    let kind = arm["properties"]["kind"]["enum"][0].as_str().unwrap();
+                    assert!(kinds.insert(kind));
+                    assert_eq!(arm["additionalProperties"], false);
+                    for key in arm["properties"].as_object().unwrap().keys() {
+                        assert!(schema["properties"].get(key).is_none(), "{kind}.{key}");
+                    }
+                }
+            }
         }
         for name in ["api_docs", "list_preferences", "list_commands"] {
             let r = reference::lookup(name, &json!({})).unwrap();
@@ -224,6 +329,128 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+    }
+
+    #[test]
+    fn scoped_operations() {
+        let c = Catalog::new().unwrap();
+        let args = json!({"backend":"batch","sprite":"a.ase","save":false,
+            "operation":{"kind":"text","text":"ok"}});
+        assert_eq!(
+            c.resolve("draw", args).unwrap(),
+            (
+                "draw_text".into(),
+                json!({"backend":"batch","sprite":"a.ase","save":false,"text":"ok"})
+            )
+        );
+        for (tool, handler, args) in [
+            (
+                "set_preference",
+                "preferences",
+                json!({"action":"set","section":"general","option":"language","value":"en"}),
+            ),
+            (
+                "write_clipboard",
+                "clipboard",
+                json!({"action":"set_text","text":"sample"}),
+            ),
+            ("read_clipboard", "clipboard", json!({"action":"get_image"})),
+        ] {
+            assert_eq!(
+                c.resolve(tool, args.clone()).unwrap(),
+                (handler.into(), args)
+            );
+        }
+        for (tool, args) in [
+            (
+                "edit_colors",
+                json!({"operation":{"kind":"filter","filter":"SaveFile"}}),
+            ),
+            ("draw_pixels", json!({})),
+            ("draw", json!({"kind":"pixels"})),
+            ("draw", json!({"operation":{"kind":"draw_pixels"}})),
+            ("draw", json!({"operation":{"kind":"text"}})),
+            (
+                "draw",
+                json!({"operation":{"kind":"pixels","sprite":"other"}}),
+            ),
+            (
+                "draw",
+                json!({"operation":{"kind":"run_lua","code":"return 1"}}),
+            ),
+            (
+                "inspect_sprite",
+                json!({"operation":{"kind":"view","zoom":4}}),
+            ),
+            (
+                "inspect_sprite",
+                json!({"operation":{"kind":"selection","action":"all"}}),
+            ),
+            (
+                "inspect_metadata",
+                json!({"operation":{"kind":"properties","action":"delete"}}),
+            ),
+            (
+                "inspect_tiles",
+                json!({"operation":{"kind":"tilemap","action":"set"}}),
+            ),
+            (
+                "inspect_editor",
+                json!({"operation":{"kind":"preference","action":"set","section":"general","option":"language"}}),
+            ),
+            (
+                "preview",
+                json!({"operation":{"kind":"gif","file":"out.gif"}}),
+            ),
+            (
+                "read_clipboard",
+                json!({"action":"get_image","file":"out.png"}),
+            ),
+            ("read_clipboard", json!({"action":"clear"})),
+            (
+                "apply_batch",
+                json!({"operations":[{"tool":"draw.pixels","args":{"kind":"clear"}}]}),
+            ),
+            (
+                "apply_batch",
+                json!({"operations":[{"tool":"draw.pixels","args":{},"handler":"run_lua"}]}),
+            ),
+            (
+                "apply_batch",
+                json!({"operations":[{"tool":"draw_pixels","args":{}}]}),
+            ),
+            (
+                "apply_batch",
+                json!({"operations":[{"tool":"inspect_metadata.events","args":{"action":"delete"}}]}),
+            ),
+            (
+                "apply_batch",
+                json!({"operations":[{"tool":"edit_layers.add","args":{"count":3}}]}),
+            ),
+        ] {
+            assert!(c.resolve(tool, args).is_err(), "{tool}");
+        }
+        let (_, args) = c
+            .resolve(
+                "apply_batch",
+                json!({"operations":[
+                    {"tool":"edit_layers.add","args":{"name":"ink"}},
+                    {"tool":"edit_frames.add","args":{"count":2}},
+                    {"tool":"inspect_metadata.events","args":{"action":"list"}}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(args["operations"][0]["handler"], "add_layer");
+        assert_eq!(args["operations"][1]["handler"], "add_frames");
+        assert_eq!(args["operations"][2]["handler"], "animation_events");
+        let batch = c.tools.iter().find(|t| t.name == "apply_batch").unwrap();
+        for key in
+            batch.input_schema["properties"]["operations"]["items"]["properties"]["tool"]["enum"]
+                .as_array()
+                .unwrap()
+        {
+            assert!(c.handlers.contains_key(key.as_str().unwrap()), "{key}");
         }
     }
 }

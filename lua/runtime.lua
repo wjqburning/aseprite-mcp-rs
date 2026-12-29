@@ -1,9 +1,9 @@
 -- Aseprite MCP runtime.
 -- Runs inside Aseprite, either in --batch mode (one process per call, see
--- runner.lua) or inside the GUI through the bridge extension. Every MCP tool
--- that touches sprites is a handler in MCP.handlers.
+-- runner.lua) or inside the GUI through the bridge extension. Rust resolves
+-- grouped tools to individual operations before calling a Lua handler.
 
-local MCP = { version = "0.6.0", mode = "batch", handlers = {} }
+local MCP = { version = "0.7.0", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)
@@ -932,10 +932,11 @@ function MCP.dispatch(reqText)
   local args = req.args or {}
   MCP.ctx = { touched = {}, output = {}, args = args, inCall = true }
   local tb
-  -- In the GUI, pasted or transformed pixels float until dropped; commit them
-  -- so every call starts and ends with plain cel contents.
+  local mutates = h.mutates
+  if type(mutates) == "function" then mutates = mutates(args) end
+  -- A query must never commit a user's floating paste or transform.
   local function drop_floating()
-    if app.isUIAvailable then pcall(function() app.command.Apply() end) end
+    if mutates and app.isUIAvailable then pcall(function() app.command.Apply() end) end
   end
   drop_floating()
   local ok2, result = xpcall(function()
@@ -952,8 +953,6 @@ function MCP.dispatch(reqText)
   if #MCP.ctx.output > 0 then resp.output = MCP.ctx.output end
 
   -- Batch mode works on files: write back sprites that a mutating tool touched.
-  local mutates = h.mutates
-  if type(mutates) == "function" then mutates = mutates(args) end
   if ok2 and MCP.mode == "batch" and mutates and args.save ~= false then
     local saved, seen = {}, {}
     for spr in pairs(MCP.ctx.touched) do
@@ -1531,7 +1530,7 @@ local function edits_track(a) return a.action ~= "list" end
 handler("manage_anchors", edits_track, marker_handler(anchorTrack))
 handler("animation_events", edits_track, marker_handler(eventTrack))
 
--- The Go server validates the operation allowlist and all individual schemas
+-- The server validates the operation allowlist and all individual schemas
 -- before dispatch. Run the handlers directly so only the outer dispatch saves.
 handler("batch_operations", true, function(a)
   local spr = MCP.sprite(a.sprite)
@@ -1539,7 +1538,7 @@ handler("batch_operations", true, function(a)
   app.transaction("MCP batch operations", function()
     for i, op in ipairs(a.operations) do
       op.args.sprite = spr.id
-      local ok, result = pcall(MCP.handlers[op.tool].fn, op.args)
+      local ok, result = pcall(MCP.handlers[op.handler].fn, op.args)
       if not ok then fail("Step %d (%s): %s", i, op.tool, tostring(result)) end
       steps[i] = {tool=op.tool, result=result}
     end
@@ -2012,14 +2011,14 @@ end)
 -- Handlers: selection
 ----------------------------------------------------------------------
 
-handler("select", true, function(a)
+handler("select", function(a) return a.action ~= "get" and a.action ~= "save" end, function(a)
   local spr = MCP.sprite(a.sprite)
   local sel = spr.selection
   local mode = a.mode or "replace"
   local action = a.action or "rect"
   local layer = a.layer ~= nil and MCP.layer(spr, a.layer) or nil
   local frame = a.frame ~= nil and MCP.frame(spr, a.frame) or nil
-  MCP.activate(spr, layer, frame)
+  if action ~= "get" then MCP.activate(spr, layer, frame) end
   if action == "rect" then
     local r = rect_in(a.rect, "rect")
     if not r then fail("rect is required") end
@@ -3356,7 +3355,7 @@ handler("link_cels", true, function(a)
   if action == "link" then
     if #frames < 2 then fail("Linking needs at least 2 frames") end
     if not app.isUIAvailable then
-      fail("Linking cels needs the timeline, which only exists in live mode. Use launch_aseprite, or duplicate frames on a continuous layer (update_layer continuous=true, then add_frames) to get linked cels in batch mode.")
+      fail("Linking cels requires a live timeline. Use prepare_editor (kind=launch) for live mode. In batch, duplicate frames on a continuous layer with edit_layers (kind=update, continuous=true) then edit_frames (kind=add).")
     end
     MCP.activate(spr, layers[1], spr.frames[frames[1]])
     -- The range only takes effect while the timeline is open.

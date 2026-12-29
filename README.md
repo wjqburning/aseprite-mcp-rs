@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for Aseprite. Its **89 tools** let you edit sprites on disk or work on an open canvas, compare frames, preview animations as GIFs, and export sprite sheets for Unreal Engine.
+A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for Aseprite. Its **42 tools** let you edit sprites on disk or work on an open canvas, compare frames, preview animations as GIFs, and export sprite sheets for Unreal Engine.
 
 Rust handles stdio, argument validation, batch jobs, the live connection, and image previews. Lua runs drawing operations inside Aseprite. One executable bundles the tool definitions, scripts, bridge extension, and API reference. Existing files keep their anchor and event data because the document property keys are unchanged.
 
@@ -26,13 +26,23 @@ cargo build --release --locked
 }
 ```
 
-**3. Check the connection.** Call `status` in your client. Check the executable path, the Aseprite version under `batch`, and the bridge state under `live`. You can try the [first example](#draw-and-read-a-pixel) with the editor closed.
+**3. Check the connection.** Call `get_status` in your client. Check the executable path, the Aseprite version under `batch`, and the bridge state under `live`. You can try the [first example](#draw-and-read-a-pixel) with the editor closed.
 
 **Optional mcp-lazy launcher.** Use `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`. Before replacing an older installation, check which client and session own the bridge port. Only one server can listen on a given port.
 
-## Agent skills (0.6.0)
+## Migrating to 0.7.0
 
-The server bundles six workflows. All **89 tools** keep their existing names and schemas. A skill guides a sequence of calls and adds no tools or permissions.
+The 89 operations now share **42 public tools**. Update scripts, permission lists and local skills together, then refresh the client’s tool list. The [migration table](MIGRATION.md) maps every previous name.
+
+Grouped tools take an `operation` object containing `kind` and the fields for that kind. Keep shared `backend`, `sprite` and `save` at the top level where declared. Standalone tools keep flat arguments. For example, call `draw` with `operation.kind="pixels"`. Inside `apply_batch`, use `tool="draw.pixels"` and put the pixel data in `args`.
+
+Read and write paths are separate. For example, `preview` returns an inline image and `export_assets` writes a GIF. Scripts, menu commands and raw CLI calls each have a separate permission boundary.
+
+Public tool names use lowercase `snake_case` with the action first, as in `create_sprite` and `inspect_sprite`. The short forms are `draw`, `preview` and `undo_redo`. Within a group, omit words the tool already supplies. For example, use `edit_layers` with `kind=add` and `draw` with `kind=pixels`.
+
+## Agent skills
+
+The server bundles six workflows. Each skill guides a sequence of calls and adds no tools or permissions.
 
 | Skill | When to use it |
 | --- | --- |
@@ -55,7 +65,7 @@ The server bundles six workflows. All **89 tools** keep their existing names and
 | `live` | Edit an open document, including unsaved changes | Requires a connected Aseprite MCP Bridge. Use this mode when the call must reach the open canvas. |
 | `auto` (default) | Use whichever backend is available | Prefers a connected editor and otherwise runs in batch mode. |
 
-For live editing, call `install_extension` and start Aseprite, or call `launch_aseprite` to do both. Only those two tools attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `status` reports `live.connected` as `true`.
+For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
 **Use trusted clients only.** The server can run Lua and editor commands, access local files, and use the clipboard. The working directory provides no sandbox. The local WebSocket bridge checks the connection origin and host, but the protocol has no authentication. For file-only work, set `ASEPRITE_MCP_PORT=0`.
 
@@ -70,90 +80,90 @@ For live editing, call `install_extension` and start Aseprite, or call `launch_a
 | `ASEPRITE_MCP_BATCH_TIMEOUT_MS` | `120000` ms for batch calls. |
 | `ASEPRITE_MCP_LIVE_TIMEOUT_MS` | `55000` ms for live calls. |
 
-After a timeout or disconnect, check the file and canvas before retrying an edit. For a preview larger than 16 megapixels, pass a smaller `crop` to `render_preview`.
+After a timeout or disconnect, check the file and canvas before retrying an edit. For a preview larger than 16 megapixels, pass a smaller `crop` to `preview` (`kind=png`).
 
 ## Draw and read a pixel
 
-[tools.json](tools.json) defines the tool names and arguments. The server retains the original 73 tool names. Eight tools that used coordinate tuples now take objects. Write a point as `{"x":1,"y":2}` and a pixel as `{"x":1,"y":2,"color":"#ff0044"}`. The top-left pixel is `(0,0)`. Frames and layers start at **1**.
+[tools.json](tools.json) defines the tool names and arguments. Write a point as `{"x":1,"y":2}` and a pixel as `{"x":1,"y":2,"color":"#ff0044"}`. The top-left pixel is `(0,0)`. Frames and layers start at **1**.
 
 Each line below is the `params` object for one MCP `tools/call` request. Run the calls in order in an empty working directory. The first three create a 16 × 16 sprite, set one pixel, and read it back. Expect `#ff0044ff` in `rows[0][0]`.
 
 ```jsonl
-{"name":"new_sprite","arguments":{"backend":"batch","file":"example.aseprite","width":16,"height":16}}
-{"name":"draw_pixels","arguments":{"backend":"batch","sprite":"example.aseprite","pixels":[{"x":1,"y":2,"color":"#ff0044"}]}}
-{"name":"get_pixels","arguments":{"backend":"batch","sprite":"example.aseprite","format":"hex","rect":{"x":1,"y":2,"width":1,"height":1}}}
+{"name":"create_sprite","arguments":{"backend":"batch","operation":{"kind":"blank","file":"example.aseprite","width":16,"height":16}}}
+{"name":"draw","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"pixels","pixels":[{"x":1,"y":2,"color":"#ff0044"}]}}}
+{"name":"inspect_sprite","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"pixels","format":"hex","rect":{"x":1,"y":2,"width":1,"height":1}}}}
 ```
 
-## Batch edits and animation checks (0.2.0)
+## Batch edits and animation checks
 
 Continue with `example.aseprite`. Add a blank frame, draw a pixel, and mark the hand position on both frames. The remaining calls inspect the anchors, compare frames, run checks, and write `example.gif`.
 
 ```jsonl
-{"name":"batch_operations","arguments":{"backend":"batch","sprite":"example.aseprite","operations":[{"tool":"add_frames","args":{"empty":true,"durationMs":125}},{"tool":"draw_pixels","args":{"frame":2,"pixels":[{"x":2,"y":1,"color":"#ff0044"}]}},{"tool":"manage_anchors","args":{"action":"set","name":"hand","points":[{"frame":1,"x":1,"y":1},{"frame":2,"x":2,"y":1}]}}]}}
-{"name":"manage_anchors","arguments":{"backend":"batch","sprite":"example.aseprite","action":"list","name":"hand"}}
-{"name":"analyze_sprite","arguments":{"backend":"batch","sprite":"example.aseprite","frame":1}}
-{"name":"compare_frames","arguments":{"backend":"batch","sprite":"example.aseprite","from":1,"to":2,"scale":8}}
-{"name":"validate_animation","arguments":{"backend":"batch","sprite":"example.aseprite","anchor":"hand","maxAnchorDrift":1}}
-{"name":"preview_animation","arguments":{"backend":"batch","sprite":"example.aseprite","frames":[1,2],"scale":8,"file":"example.gif"}}
+{"name":"apply_batch","arguments":{"backend":"batch","sprite":"example.aseprite","operations":[{"tool":"edit_frames.add","args":{"empty":true,"durationMs":125}},{"tool":"draw.pixels","args":{"frame":2,"pixels":[{"x":2,"y":1,"color":"#ff0044"}]}},{"tool":"edit_animation_tracks.anchors","args":{"action":"set","name":"hand","points":[{"frame":1,"x":1,"y":1},{"frame":2,"x":2,"y":1}]}}]}}
+{"name":"inspect_metadata","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"anchors","action":"list","name":"hand"}}}
+{"name":"analyze_frames","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"stats","frame":1}}}
+{"name":"analyze_frames","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"compare","from":1,"to":2,"scale":8}}}
+{"name":"analyze_frames","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"validate","anchor":"hand","maxAnchorDrift":1}}}
+{"name":"export_assets","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"gif","frames":[1,2],"scale":8,"file":"example.gif"}}}
 ```
 
-- `batch_operations` runs 1–64 steps on a single canvas. See the 25 allowed operations in [tools.json](tools.json). The server validates the steps first and runs them in one transaction. A failure rolls back the batch. Live editing supports a single undo or redo for the whole batch. Batch mode saves once on success. Steps cannot override the target sprite, backend, or save behavior, or copy from a different document. Run scripts and exports separately.
-- `manage_anchors` identifies each point by name and frame number. `set` merges the supplied points. `delete` requires a name and a list of frames. Coordinates are in canvas pixels. Native `.aseprite` and `.ase` files store the points. The server updates frame numbers when it adds, deletes, or moves frames. Check anchors after manually rearranging the timeline or transforming the canvas.
-- `analyze_sprite` reports visible bounds, alpha-weighted centroid, coverage, perimeter, and frequent colors for the active or specified frame. It checks four neighbors for perimeter and eight for isolated pixels. Color counts and comparisons ignore fully transparent pixels.
-- `compare_frames` returns a PNG difference mask and statistics. Green marks added pixels, red marks removed pixels, and gold marks changes in color or opacity. The change ratio divides changed pixels by the number of positions visible in either frame.
-- `validate_animation` flags empty or consecutive duplicate frames, isolated pixels, cels extending outside the canvas, and unusual durations (default range 20–1,000 ms). By default it also compares the last frame with the first and flags changes above 75%. Provide an anchor name to check for missing points or drift from the first recorded position. These checks leave the canvas unchanged.
-- `preview_animation` returns a looping GIF with the original and encoded frame durations. It can also write a new `.gif` file. The encoder rounds cumulative playback time to 10 ms, with a minimum of 10 ms per frame. Alpha below 128 becomes transparent, and other pixels become opaque. Frames with more than 255 visible colors use a 216-color palette and set `quantized=true`.
+- `apply_batch` runs 1–64 steps on a single canvas. See the 27 allowed step IDs in [tools.json](tools.json). The server validates the steps first and runs them in one transaction. A failure rolls back the batch. Live editing supports a single undo or redo for the whole batch. Batch mode saves once on success. Steps cannot override the target sprite, backend, or save behavior, or copy from a different document. Run scripts and exports separately.
+- `inspect_metadata` (`kind=anchors`) lists anchors. Use `edit_animation_tracks` with the same kind to edit them. Each record identifies each point by name and frame number. `set` merges the supplied points. `delete` requires a name and a list of frames. Coordinates are in canvas pixels. Native `.aseprite` and `.ase` files store the points. The server updates frame numbers when it adds, deletes, or moves frames. Check anchors after manually rearranging the timeline or transforming the canvas.
+- `analyze_frames` (`kind=stats`) reports visible bounds, alpha-weighted centroid, coverage, perimeter, and frequent colors for the active or specified frame. It checks four neighbors for perimeter and eight for isolated pixels. Color counts and comparisons ignore fully transparent pixels.
+- `analyze_frames` (`kind=compare`) returns a PNG difference mask and statistics. Green marks added pixels, red marks removed pixels, and gold marks changes in color or opacity. The change ratio divides changed pixels by the number of positions visible in either frame.
+- `analyze_frames` (`kind=validate`) flags empty or consecutive duplicate frames, isolated pixels, cels extending outside the canvas, and unusual durations (default range 20–1,000 ms). By default it also compares the last frame with the first and flags changes above 75%. Provide an anchor name to check for missing points or drift from the first recorded position. These checks leave the canvas unchanged.
+- `preview` (`kind=gif`) returns a looping GIF with the original and encoded frame durations. Use the same kind under `export_assets` with `file` to save a new GIF. The encoder rounds cumulative playback time to 10 ms, with a minimum of 10 ms per frame. Alpha below 128 becomes transparent, and other pixels become opaque. Frames with more than 255 visible colors use a 216-color palette and set `quantized=true`.
 
-`validate_animation` and `preview_animation` use all frames by default. Pass `frames` for an explicit order or `tag` for one playback cycle in the tag's direction. Aseprite composites visible layers. Limits are 512 playback frames, 8 megapixels for the sheet including empty cells, and 16 megapixels after scaling.
+`analyze_frames` (`kind=validate`) and `preview` (`kind=gif`) use all frames by default. Pass `frames` for an explicit order or `tag` for one playback cycle in the tag's direction. Aseprite composites visible layers. Limits are 512 playback frames, 8 megapixels for the sheet including empty cells, and 16 megapixels after scaling.
 
-## Animation editing and snapshots (0.3.0)
+## Animation editing and snapshots
 
 This example starts a separate `walk.aseprite` file. Save two keyframes as a snapshot, then tween, mirror, recolor, and preview the animation. Use a fresh directory so all output names are available.
 
 ```jsonl
-{"name":"new_sprite","arguments":{"backend":"batch","file":"walk.aseprite","width":16,"height":16,"frames":3,"layerName":"ink"}}
-{"name":"batch_operations","arguments":{"backend":"batch","sprite":"walk.aseprite","operations":[{"tool":"draw_pixels","args":{"frame":1,"pixels":[{"x":2,"y":5,"color":"#ff3300"}]}},{"tool":"draw_pixels","args":{"frame":3,"pixels":[{"x":8,"y":5,"color":"#ff3300"}]}},{"tool":"add_tag","args":{"name":"right","from":1,"to":3}}]}}
-{"name":"snapshot","arguments":{"backend":"batch","action":"create","sprite":"walk.aseprite","file":"keys.aseprite"}}
-{"name":"tween_frames","arguments":{"backend":"batch","sprite":"walk.aseprite","layer":"ink","from":1,"to":3,"degrees":0}}
-{"name":"mirror_animation","arguments":{"backend":"batch","sprite":"walk.aseprite","tag":"right","newTag":"left"}}
-{"name":"generate_outline","arguments":{"backend":"batch","sprite":"walk.aseprite","layer":"ink","color":"#222222","connectivity":8}}
-{"name":"palette_remap","arguments":{"backend":"batch","sprite":"walk.aseprite","tag":"left","mapping":[{"from":"#ff3300","to":"#0088ff"}]}}
-{"name":"transform_selection","arguments":{"backend":"batch","sprite":"walk.aseprite","frame":2,"rect":{"x":4,"y":4,"width":3,"height":3},"degrees":90,"scaleX":2,"shearX":0.5}}
-{"name":"extract_palette","arguments":{"backend":"batch","sprite":"walk.aseprite","frame":4,"limit":8}}
-{"name":"compose_preview","arguments":{"backend":"batch","width":32,"height":16,"items":[{"sprite":"walk.aseprite","frame":2,"x":0,"y":0},{"sprite":"walk.aseprite","frame":5,"x":16,"y":0}]}}
-{"name":"snapshot","arguments":{"backend":"batch","action":"compare","sprite":"walk.aseprite","file":"keys.aseprite"}}
-{"name":"snapshot","arguments":{"backend":"batch","action":"restore","file":"keys.aseprite","out":"recovered.aseprite"}}
+{"name":"create_sprite","arguments":{"backend":"batch","operation":{"kind":"blank","file":"walk.aseprite","width":16,"height":16,"frames":3,"layerName":"ink"}}}
+{"name":"apply_batch","arguments":{"backend":"batch","sprite":"walk.aseprite","operations":[{"tool":"draw.pixels","args":{"frame":1,"pixels":[{"x":2,"y":5,"color":"#ff3300"}]}},{"tool":"draw.pixels","args":{"frame":3,"pixels":[{"x":8,"y":5,"color":"#ff3300"}]}},{"tool":"edit_tags_and_slices.add_tag","args":{"name":"right","from":1,"to":3}}]}}
+{"name":"manage_snapshots","arguments":{"backend":"batch","action":"create","sprite":"walk.aseprite","file":"keys.aseprite"}}
+{"name":"edit_animation","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"tween","layer":"ink","from":1,"to":3,"degrees":0}}}
+{"name":"edit_animation","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"mirror","tag":"right","newTag":"left"}}}
+{"name":"edit_colors","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"outline","layer":"ink","color":"#222222","connectivity":8}}}
+{"name":"edit_colors","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"remap","tag":"left","mapping":[{"from":"#ff3300","to":"#0088ff"}]}}}
+{"name":"edit_selection","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"transform","frame":2,"rect":{"x":4,"y":4,"width":3,"height":3},"degrees":90,"scaleX":2,"shearX":0.5}}}
+{"name":"analyze_frames","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"palette","frame":4,"limit":8}}}
+{"name":"preview_scene","arguments":{"backend":"batch","width":32,"height":16,"items":[{"sprite":"walk.aseprite","frame":2,"x":0,"y":0},{"sprite":"walk.aseprite","frame":5,"x":16,"y":0}]}}
+{"name":"inspect_metadata","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"snapshot_diff","action":"compare","file":"keys.aseprite"}}}
+{"name":"manage_snapshots","arguments":{"backend":"batch","action":"restore","file":"keys.aseprite","out":"recovered.aseprite"}}
 ```
 
-- `tween_frames` fills empty cels between two keyframes on the existing timeline. It uses the first keyframe's artwork, interpolates the center of the visible bounds and cel opacity, and applies the total rotation in `degrees`. The keyframes stay intact. The tool does not infer limb deformation. To replace existing intermediate cels, pass `overwrite=true`.
-- `mirror_animation` flips all layers horizontally in place by default. Use `axis="vertical"` for a vertical flip. Pass `tag` and `newTag` to append a mirrored copy while keeping the original tag range. The copy retains frame durations and tag direction, and mirrors anchors in pixel coordinates.
-- `transform_selection` uses the current live selection or a `rect` inside the canvas. It scales around the center, shears along X, rotates clockwise, then translates by `dx` and `dy`. It samples the nearest pixel and clips the result to the canvas.
-- `palette_remap` applies all mappings at once, so two colors can swap. It targets all layers by default. Use hex colors for RGB and grayscale sprites, or palette indices for indexed sprites. Fully transparent pixels cannot serve as source colors.
-- `generate_outline` draws an inner or outer outline on one layer. Choose a width of 1–8 pixels, four or eight neighbors, and optionally a `sourceColor`. Outer outlines fill only transparent pixels.
-- `extract_palette` ranks colors by frequency in a composited reference frame. It returns 16 colors by default and up to 256. Pass the returned `colors` directly to `set_palette`.
-- `compose_preview` places up to 32 sprites in a single PNG, back to front. Set each sprite's frame, top-left position, and opacity. Live sprite IDs and file paths can appear in the same request.
-- `snapshot` saves a native `.aseprite` or `.ase` copy, including unsaved live edits. Comparisons cover composited frames, durations, canvas size, tags, anchors, and events. Changes inside hidden layers may be invisible to the comparison. Restore to a new `out` path to get a byte-for-byte copy while keeping the open canvas, original file, and snapshot intact. Open the restored copy with `open_sprite`.
+- `edit_animation` (`kind=tween`) fills empty cels between two keyframes on the existing timeline. It uses the first keyframe's artwork, interpolates the center of the visible bounds and cel opacity, and applies the total rotation in `degrees`. The keyframes stay intact. The tool does not infer limb deformation. To replace existing intermediate cels, pass `overwrite=true`.
+- `edit_animation` (`kind=mirror`) flips all layers horizontally in place by default. Use `axis="vertical"` for a vertical flip. Pass `tag` and `newTag` to append a mirrored copy while keeping the original tag range. The copy retains frame durations and tag direction, and mirrors anchors in pixel coordinates.
+- `edit_selection` (`kind=transform`) uses the current live selection or a `rect` inside the canvas. It scales around the center, shears along X, rotates clockwise, then translates by `dx` and `dy`. It samples the nearest pixel and clips the result to the canvas.
+- `edit_colors` (`kind=remap`) applies all mappings at once, so two colors can swap. It targets all layers by default. Use hex colors for RGB and grayscale sprites, or palette indices for indexed sprites. Fully transparent pixels cannot serve as source colors.
+- `edit_colors` (`kind=outline`) draws an inner or outer outline on one layer. Choose a width of 1–8 pixels, four or eight neighbors, and optionally a `sourceColor`. Outer outlines fill only transparent pixels.
+- `analyze_frames` (`kind=palette`) ranks colors by frequency in a composited reference frame. It returns 16 colors by default and up to 256. Pass the returned `colors` directly to `edit_palette` (`kind=set`).
+- `preview_scene` places up to 32 sprites in a single PNG, back to front. Set each sprite's frame, top-left position, and opacity. Live sprite IDs and file paths can appear in the same request.
+- `manage_snapshots` saves a native `.aseprite` or `.ase` copy, including unsaved live edits. Use `inspect_metadata` with `kind=snapshot_diff` and `action=compare`. Comparisons cover composited frames, durations, canvas size, tags, anchors, and events. Changes inside hidden layers may be invisible to the comparison. Restore to a new `out` path to get a byte-for-byte copy while keeping the open canvas, original file, and snapshot intact. Open the restored copy with `open_sprite`.
 
-You can use tweening, mirroring, selection transforms, recoloring, and outlines in `batch_operations`. Mirroring, recoloring, and outlines default to all frames. Use `frames` or `tag` to narrow the range. Each call allows up to 512 frames and an 8-megapixel processing budget. Wide outlines also have a limit on neighbor checks. Use editable image layers. If an edit would affect linked cels outside the range, unlink them first with `link_cels`.
+You can use tweening, mirroring, selection transforms, recoloring, and outlines in `apply_batch`. Mirroring, recoloring, and outlines default to all frames. Use `frames` or `tag` to narrow the range. Each call allows up to 512 frames and an 8-megapixel processing budget. Wide outlines also have a limit on neighbor checks. Use editable image layers. If an edit would affect linked cels outside the range, unlink them first with `edit_cels` (`kind=links`).
 
-## Animation events and Unreal Engine export (0.4.0)
+## Animation events and Unreal Engine export
 
 Continue with `walk.aseprite`. The last call removes the footstep events from the source after export. The exported sheet keeps both events.
 
 ```jsonl
-{"name":"animation_events","arguments":{"backend":"batch","sprite":"walk.aseprite","action":"set","name":"footstep","events":[{"frame":1,"payload":"left"},{"frame":3,"payload":"right"}]}}
-{"name":"animation_events","arguments":{"backend":"batch","sprite":"walk.aseprite","action":"list","name":"footstep"}}
-{"name":"export_unreal","arguments":{"backend":"batch","sprite":"walk.aseprite","file":"walk_sheet.png","columns":3,"pivot":{"x":8,"y":14}}}
-{"name":"animation_events","arguments":{"backend":"batch","sprite":"walk.aseprite","action":"delete","name":"footstep","frames":[1,3]}}
+{"name":"edit_animation_tracks","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"events","action":"set","name":"footstep","events":[{"frame":1,"payload":"left"},{"frame":3,"payload":"right"}]}}}
+{"name":"inspect_metadata","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"events","action":"list","name":"footstep"}}}
+{"name":"export_paper2d","arguments":{"backend":"batch","sprite":"walk.aseprite","file":"walk_sheet.png","columns":3,"pivot":{"x":8,"y":14}}}
+{"name":"edit_animation_tracks","arguments":{"backend":"batch","sprite":"walk.aseprite","operation":{"kind":"events","action":"delete","name":"footstep","frames":[1,3]}}}
 ```
 
-### animation_events
+### Animation events
 
-Game code can read events when playback enters a frame. An event is identified by its name and source frame number. Different names can share a frame. Setting the same event again replaces the record, including its optional string `payload`. Deletion requires a name and all target frame numbers. If any record is missing, the entire deletion fails. Events work with unsaved live documents and persist in `.aseprite` and `.ase` files.
+Use `inspect_metadata` to list events and `edit_animation_tracks` to set or delete them. Both use `kind=events`. Game code can read events when playback enters a frame. An event is identified by its name and source frame number. Different names can share a frame. Setting the same event again replaces the record, including its optional string `payload`. Deletion requires a name and all target frame numbers. If any record is missing, the entire deletion fails. Events work with unsaved live documents and persist in `.aseprite` and `.ase` files.
 
-This tool works in `batch_operations` and supports live undo and redo. The server updates events and anchors together when inserting, copying, deleting, or moving frames. Mirroring into a new tag copies events with their payloads unchanged. Check frame numbers after manual timeline edits. Snapshot comparisons report event changes in `eventsChanged`.
+In `apply_batch`, use `edit_animation_tracks.events` to write events with live undo and redo. The server updates events and anchors together when inserting, copying, deleting, or moving frames. Mirroring into a new tag copies events with their payloads unchanged. Check frame numbers after manual timeline edits. Snapshot comparisons report event changes in `eventsChanged`.
 
-### export_unreal
+### export_paper2d
 
 The tool writes a PNG and a matching `.paper2dsprites` descriptor (UTF-8 JSON) in the same directory. The directory must exist and both filenames must be unused. Each cell holds the full canvas. Frames follow source order, left to right and then top to bottom, without trimming or padding. The default is eight columns or one row for fewer than eight frames. Override `columns` or export a single `tag`. Limits are 512 frames and 8 megapixels including empty cells.
 
@@ -174,7 +184,7 @@ cargo test --locked
 ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
 ```
 
-On macOS arm64 with Aseprite 1.3.18.7, the test suite covered at least one use of each of the 89 tools. It exercised 79 tools in batch, setup, or reference queries and 36 in live sessions, with 26 in both groups. Coverage is representative. The suite checks clipboard status and automatic dialog timeout, and does not exhaust every option or file format.
+The combined batch and live suite exercises all 89 original operations. It checks successful calls to 40 tools and rejected requests to `set_preference` and `write_clipboard` to protect personal settings and clipboard contents. Coverage is representative across options and file formats.
 
 The end-to-end tests use the Python 3 standard library to communicate with the release binary over MCP. Batch tests use temporary files and a separate extension directory. For live tests, open a dedicated Aseprite window with the matching extension and close all documents. Leave the window untouched during the test. The script creates and closes test canvases, exercises undo, redo, selection moves, linked cels, events, and previews, then reconnects several times to read an unsaved pixel. It leaves the editor open with no documents.
 
@@ -194,7 +204,7 @@ python3 -B tests/skills.py --examples
 python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
 ```
 
-In an isolated test, Codex CLI 0.180.0-alpha.5.1 sent all 89 tool definitions to a local mock model. mcp-lazy 0.7.3 adds one lifecycle tool. Polygon selections follow a continuous lasso path. Color replacement parses color arguments separately from frame ranges. On reconnect, the bridge removes event listeners only from documents that are still open.
+For mcp-lazy tests, point the launcher at the matching server version. The wrapper adds one lifecycle tool.
 
 ## Credits and licenses
 

@@ -383,30 +383,36 @@ async fn preview_compositing() -> Result<()> {
     let file = "test.aseprite";
     let catalog = Catalog::new()?;
     let run = async |name: &str, a: Value| -> Result<Value> {
-        catalog.validate(name, &a)?;
-        Ok(serde_json::to_value(editor.call(name, a).await?)?["content"][0].take())
+        let (handler, args) = catalog.resolve(name, a)?;
+        Ok(serde_json::to_value(editor.call(&handler, args).await?)?["content"][0].take())
     };
     run(
-        "new_sprite",
-        json!({"backend":"batch","file":file,"width":12,"height":12,"layerName":"base"}),
+        "create_sprite",
+        json!({"backend":"batch","operation":{"kind":"blank","file":file,"width":12,"height":12,"layerName":"base"}}),
     )
     .await?;
-    run("set_active",json!({"backend":"batch","sprite":file,"layer":"base","brush":{"size":1,"center":{"x":0,"y":0}}})).await?;
+    run("configure_editor",json!({"backend":"batch","sprite":file,"operation":{"kind":"active","layer":"base","brush":{"size":1,"center":{"x":0,"y":0}}}})).await?;
     run(
-        "draw_pixels",
-        json!({"backend":"batch","sprite":file,"pixels":[
-        {"x":1,"y":2,"color":"#ff0044"},{"x":3,"y":4,"color":"#00ff00"}]}),
+        "draw",
+        json!({"backend":"batch","sprite":file,"operation":{"kind":"pixels","pixels":[
+        {"x":1,"y":2,"color":"#ff0044"},{"x":3,"y":4,"color":"#00ff00"}]}}),
     )
     .await?;
     let decode_png = |value: Value| -> Result<image::RgbaImage> {
         let data = STANDARD.decode(value["data"].as_str().context("missing PNG")?)?;
         Ok(image::load_from_memory_with_format(&data, image::ImageFormat::Png)?.into_rgba8())
     };
-    let preview = decode_png(run("render_preview", json!({"sprite":file,"maxSize":120})).await?)?;
+    let preview = decode_png(
+        run(
+            "preview",
+            json!({"sprite":file,"operation":{"kind":"png","maxSize":120}}),
+        )
+        .await?,
+    )?;
     assert_eq!(preview.dimensions(), (120, 120));
     let scene = decode_png(
         run(
-            "compose_preview",
+            "preview_scene",
             json!({
                 "backend":"batch","width":64,"height":16,"maxSize":64,"background":"#222222",
                 "items":[{"sprite":file,"x":0,"y":0},{"sprite":file,"x":2,"y":2},
