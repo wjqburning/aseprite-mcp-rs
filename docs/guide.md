@@ -14,7 +14,7 @@ Rust handles stdio, argument validation, batch jobs, the live connection, and im
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Upgrading to 0.7.9.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+**Upgrading to 0.8.0.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
 
 **Optional mcp-lazy launcher.** Use `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`. Before replacing an older installation, check which client and session own the bridge port. Only one server can listen on a given port.
 

@@ -4,7 +4,9 @@
 
 ## Coverage
 
-**All 42 tools were called successfully** in tests of v0.7.9 with Aseprite 1.3.18.7 on macOS. The automated batch and live suite covers all 89 original operations and verifies successful calls to 40 tools. For the two tools below, the suite only checks that invalid requests are rejected. We tested their write operations separately to keep routine runs from changing personal settings or clipboard contents.
+**v0.8.0** passed batch and live checks with Aseprite 1.3.18.7 on macOS. The suite covered 89 original operations and successful calls to 40 tools. Three reconnects preserved an unsaved pixel. The two tools below were tested for rejection of invalid requests only, to avoid changing personal settings or clipboard contents.
+
+**v0.7.9** passed all 42 tools on macOS, including these separate write checks.
 
 - `set_preference` changed `general.show_full_path` in the live editor. We used `inspect_editor` to verify the new value and confirm that the original value was restored.
 - `write_clipboard` wrote UTF-8 text, wrote an image, and cleared the clipboard in batch mode. We verified each result using the macOS clipboard.

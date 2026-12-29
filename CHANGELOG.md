@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## [0.8.0](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.8.0)
 
 - Added a native Windows x64 server, private bridge permissions and verified ZIP packaging. Routine CI runs on Linux and Windows. Manual and release builds also test both Mac architectures.
-
 - Added native package builds and protocol checks for Apple Silicon, Intel Macs and Linux x86-64. Published releases can receive verified archives and SHA-256 checksums.
 - Added client setup examples, a sample animation and contribution guidelines.
 - Isolated batch test profiles and clarified the lifetime of application preferences.
+- Kept the 42 tool names, six skills and Bridge 0.2.0 unchanged.
 
 ## [0.7.9](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.7.9)
 

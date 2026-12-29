@@ -3,7 +3,7 @@
 -- runner.lua) or inside the GUI through the bridge extension. Rust resolves
 -- grouped tools to individual operations before calling a Lua handler.
 
-local MCP = { version = "0.7.9", mode = "batch", handlers = {} }
+local MCP = { version = "0.8.0", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)

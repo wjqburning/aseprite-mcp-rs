@@ -11,7 +11,7 @@
 | Linux，x86-64 | `x86_64-unknown-linux-gnu` | CI 使用 Ubuntu 24.04 和 glibc，未运行 Aseprite |
 | Windows，x64 | `x86_64-pc-windows-msvc` | 原生 CI 使用模拟编辑器和桥接客户端测试 |
 
-请单独安装 Aseprite。v0.7.9 及更早版本只提供源码，Windows 支持从该标签之后的 `main` 分支开始。[Release](https://github.com/wjqburning/aseprite-mcp-rs/releases) 尚未提供对应程序时，请参考[构建步骤](../README.zh-CN.md#快速上手)。有预编译包后，请同时下载压缩包和对应的 `.sha256` 文件，用实际文件名替换示例。macOS 和 Linux 可用以下命令。
+请单独安装 Aseprite。Windows 原生支持和预编译包从 v0.8.0 开始提供。从同一个 [Release](https://github.com/wjqburning/aseprite-mcp-rs/releases) 下载对应平台的压缩包和 `.sha256` 文件，用实际文件名替换示例，也可以[从源码构建](../README.zh-CN.md#快速上手)。macOS 和 Linux 可用以下命令。
 
 ```sh
 archive=aseprite-mcp-rs-vX.Y.Z-aarch64-apple-darwin.tar.gz

@@ -199,7 +199,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.7.9"
+    assert status["batch"]["runtime"] == "0.8.0"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:

@@ -14,7 +14,7 @@ Rust 负责 stdio、参数校验、批处理、实时连接和图片预览，Lua
 
 实时编辑时，先调用 `prepare_editor`（`kind=install_bridge`） 再启动 Aseprite，或直接调用 `prepare_editor`（`kind=launch`） 完成这两步。只有这两项操作会尝试安装缺失的扩展，已有不同版本时会报错。首次使用可能需要在 Aseprite 中确认权限，然后调用 `get_status` 检查 `live.connected` 是否为 `true`。
 
-**升级到 0.7.9。** 已安装桥接扩展 0.2.0 的用户可以直接沿用。如果扩展版本更早，请退出 Aseprite，将旧的 `aseprite-mcp-bridge` 文件夹移到扩展目录之外备份，再调用 `prepare_editor`（`kind=launch`）。42 个工具名和 6 个 Skills 保持不变。
+**升级到 0.8.0。** 已安装桥接扩展 0.2.0 的用户可以直接沿用。如果扩展版本更早，请退出 Aseprite，将旧的 `aseprite-mcp-bridge` 文件夹移到扩展目录之外备份，再调用 `prepare_editor`（`kind=launch`）。42 个工具名和 6 个 Skills 保持不变。
 
 **可选的 mcp-lazy 启动方式**　运行 `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`。切换旧版服务前先核对占用端口的客户端和会话。同一端口只能由一个服务监听。
 

@@ -66,7 +66,7 @@ cargo build --release --locked
 - [工具参数](tools.json) · [从 0.6 迁移](MIGRATION.md) · [测试说明](docs/testing.zh-CN.md)
 - [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
 
-在 macOS 上使用 Aseprite 1.3.18.7 和服务端 v0.7.9 实测，**42 个工具均已成功调用**，其中 `set_preference` 和 `write_clipboard` 单独验证。
+在 macOS 上使用 Aseprite 1.3.18.7 和服务端 v0.8.0 实测，批处理和实时编辑通过了 **40 个工具、89 项操作** 的验证。另两个工具的写入操作单独验证，详见[测试范围](docs/testing.zh-CN.md#测试范围)。
 
 ## 来源和许可
 

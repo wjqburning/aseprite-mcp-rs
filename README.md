@@ -66,7 +66,7 @@ For live editing, call `prepare_editor` with `{"operation":{"kind":"launch"}}` t
 - [Tool schemas](tools.json) · [Migration from 0.6](MIGRATION.md) · [Tests](docs/testing.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-**Tested on macOS** with Aseprite 1.3.18.7 and server v0.7.9. All 42 tools were called successfully, including separate checks for `set_preference` and `write_clipboard`.
+**Tested on macOS** with Aseprite 1.3.18.7 and server v0.8.0. Batch and live checks exercised 40 tools and 89 operations. [Coverage details](docs/testing.md#coverage) explain the two write operations kept out of routine tests.
 
 ## Credits and licenses
 

@@ -11,7 +11,7 @@
 | Linux, x86-64 | `x86_64-unknown-linux-gnu` | CI uses Ubuntu 24.04 with glibc, without Aseprite |
 | Windows, x64 | `x86_64-pc-windows-msvc` | Native CI tests with a simulated editor and bridge peer |
 
-Install Aseprite separately. Releases through v0.7.9 have source only. Windows support starts on `main` after that tag. Follow the [build steps](../README.md#quick-start) until a [release](https://github.com/wjqburning/aseprite-mcp-rs/releases) includes your binary. Download the archive and its `.sha256` file together and substitute the actual filename. On macOS or Linux use the following commands.
+Install Aseprite separately. Native Windows support and prebuilt packages start with v0.8.0. Download your archive and its `.sha256` file from the same [release](https://github.com/wjqburning/aseprite-mcp-rs/releases). Substitute the actual filename below or [build from source](../README.md#quick-start). On macOS or Linux use the following commands.
 
 ```sh
 archive=aseprite-mcp-rs-vX.Y.Z-aarch64-apple-darwin.tar.gz
