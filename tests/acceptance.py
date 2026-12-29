@@ -125,7 +125,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.7.1"
+    assert status["batch"]["runtime"] == "0.7.2"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:
@@ -236,7 +236,8 @@ def batch_checks(c, root):
     assert not a("inspect_sprite", operation=dict(kind="info"))["slices"]
     a("export_assets", operation=dict(kind="sheet",
         textureFilename="atlas.png", dataFilename="atlas.json", type="horizontal"))
-    assert len(json.loads((root / "atlas.json").read_text())["frames"]) == 2
+    atlas = json.loads((root / "atlas.json").read_text())
+    assert len(atlas["frames"]) == 2 and atlas["meta"]["image"] == "atlas.png"
     call("create_sprite", backend="batch", operation=dict(kind="from_sheet",
         file="atlas.png", frameWidth=16, frameHeight=16, saveAs="atlas.aseprite"))
     assert call("inspect_sprite", backend="batch", sprite="atlas.aseprite", operation=dict(kind="info"))["frames"] == 2
@@ -266,6 +267,79 @@ def fails(fragment, fn, /, *args, **kwargs):
 
 def op(tool, **args):
     return {"tool": tool, "args": args}
+
+
+def output_checks(edit, root):
+    output = str(root / "blocked.png")
+    first, second, third = (root / f"blocked{i}.png" for i in range(1, 4))
+    first.write_bytes(b"original")
+    second.mkdir()
+    for tool, args in [
+        ("export_assets", dict(operation=dict(kind="image", file=output))),
+        ("save_sprite", dict(copy=True, file=output)),
+        ("save_sprite", dict(file=output)),
+    ]:
+        fails("invalid output file", edit, tool, **args)
+        assert first.read_bytes() == b"original" and second.is_dir() and not third.exists()
+    second.rmdir()
+    result = edit("save_sprite", copy=True, file=output)
+    assert result["files"] == [str(first), str(second), str(third)]
+    assert all(f.read_bytes().startswith(b"\x89PNG") for f in (first, second, third))
+    image = first.read_bytes()
+    for data in [first, root / "alias.json"]:
+        if data != first:
+            os.link(first, data)
+        fails("distinct", edit, "export_assets", operation=dict(kind="sheet",
+            textureFilename=str(first), dataFilename=str(data)))
+        assert first.read_bytes() == image
+
+
+def scope_checks(c, root):
+    file = "scope.aseprite"
+    c.call("create_sprite", backend="batch", operation=dict(kind="blank", file=file,
+        width=4, height=4, layerName="ink", background="#ffaa00"))
+
+    def edit(tool, /, **args):
+        return c.call(tool, backend="batch", sprite=file, **args)
+
+    edit("edit_frames", operation=dict(kind="add", count=2, copyFrom=1))
+    before = (root / file).read_bytes()
+    for error, fields in [("Duplicate frame", dict(frames=[2,2])), ("Empty frame", dict(frames=[])),
+                          ("Choose one", dict(frame=2, frames=[1])), ("Choose one", dict(tag="a", to=1)),
+                          ("starts after", {"from":3,"to":1})]:
+        fails(error, edit, "remove_content", operation=dict(kind="frames", **fields))
+    clear = dict(kind="clear_pixels", layer="ink")
+    fails("No selection", edit, "remove_content", operation=dict(clear, useSelection=True))
+    fails("Choose rect", edit, "remove_content", operation=dict(clear, useSelection=True, rect=bounds(0,0)))
+    cels = edit("inspect_sprite", operation=dict(kind="cels", to=2))
+    assert sorted(v["frame"] for v in cels) == [1,2]
+    assert edit("preview", operation=dict(kind="gif", frames=[2,2,1]))["frames"] == [2,2,1]
+    output_checks(edit, root)
+    assert before == (root / file).read_bytes()
+    tag = edit("edit_tags_and_slices", operation=dict(kind="add_tag", name="solo", data="note",
+        properties={"check":"kept"}, color="#123456", **{"from":2, "to":2}))
+    for src, dest in [(2,3), (3,1)]:
+        edit("edit_frames", operation={"kind":"move", "from":src, "to":dest})
+        tags = edit("inspect_sprite", operation=dict(kind="info"))["tags"]
+        assert tags == [{**tag, "from":dest, "to":dest}], tags
+    assert len(edit("export_assets", operation=dict(kind="image", tag="solo", file="solo.png"))["files"]) == 1
+    pixel = dict(kind="pixels", layer="ink", pixels=[dict(x=0,y=0,color="#123456")])
+    edit("edit_layers", operation=dict(kind="update", layer="ink", editable=False))
+    for layer in ["ink", "group"]:
+        if layer == "group":
+            edit("edit_layers", operation=dict(kind="add", name="group", type="group"))
+            edit("edit_layers", operation=dict(kind="update", layer="ink", parent="group", editable=True))
+            edit("edit_layers", operation=dict(kind="update", layer="group", editable=False))
+        before = (root / file).read_bytes()
+        fails("locked", edit, "remove_content", operation=clear)
+        fails("locked", edit, "draw", operation=pixel)
+        assert before == (root / file).read_bytes()
+    edit("edit_layers", operation=dict(kind="update", layer="group", editable=True))
+    edit("edit_layers", operation=dict(kind="add", name="ink"))
+    fails("ambiguous", edit, "draw", operation=pixel)
+    edit("draw", operation=dict(pixel, layer="group/ink"))
+    edit("draw", operation=dict(pixel, layer=3))
+    print("Frame scopes, selection, locked ancestors, layer ambiguity, tags and export conflicts passed")
 
 
 def integrity_checks(c, root, binary):
@@ -687,12 +761,76 @@ def wait_for_editor(c, seconds=18):
     return False
 
 
+def live_scope_checks(live, root):
+    root = root.resolve() / "live-scope"
+    root.mkdir()
+    ids = []
+
+    def edit(tool, /, **args):
+        return live(tool, sprite=ids[0], **args)
+
+    def check_focus():
+        state = live("inspect_editor", operation=dict(kind="state"))
+        assert sorted(s["id"] for s in state["sprites"]) == sorted(ids), state
+        assert [s["id"] for s in state["sprites"] if s.get("active")] == [ids[-1]], state
+        return state["activeLayer"], state["activeFrame"]
+
+    try:
+        ids.append(live("create_sprite", operation=dict(kind="blank", width=4, height=4,
+            background="#ffaa00", layerName="ink"))["id"])
+        disk = str(root / "disk.aseprite")
+        edit("save_sprite", file=disk, copy=True)
+        edit("edit_frames", operation=dict(kind="add", count=2, copyFrom=1))
+        edit("edit_tags_and_slices", operation=dict(kind="add_tag", name="solo", **{"from":2,"to":2}))
+        edit("edit_frames", operation=dict(kind="move", **{"from":2, "to":3}))
+        for action, frame in [(None,3), ("undo",2), ("redo",3)]:
+            if action:
+                edit("undo_redo", action=action)
+            tag = edit("inspect_sprite", operation=dict(kind="info"))["tags"][0]
+            assert tag["from"] == tag["to"] == frame
+        clear = dict(kind="clear_pixels", useSelection=True, layer="ink", frame=1)
+        fails("No selection", edit, "remove_content", operation=clear)
+        edit("set_selection", action="rect", rect=bounds(0,0))
+        edit("remove_content", operation=clear)
+        pixels = edit("inspect_sprite", operation=dict(kind="pixels", frame=1, rect=bounds(0,0,2,1), format="hex"))
+        assert pixels["rows"] == [[None, "#ffaa00ff"]], pixels
+        edit("set_selection", action="none")
+        output_checks(edit, root)
+        info = edit("inspect_sprite", operation=dict(kind="info"))
+        assert info["modified"] and not info["hasFile"], info
+        ids.append(live("create_sprite", operation=dict(kind="blank", width=4, height=4,
+            frames=2, layerName="focus"))["id"])
+        focus = check_focus()
+        assert not edit("inspect_sprite", operation=dict(kind="info")).get("active")
+        assert check_focus() == focus
+        fails("No layer", edit, "inspect_sprite", operation=dict(kind="cels", layer="absent"))
+        assert check_focus() == focus
+        edit("preview", operation=dict(kind="png", frame=1))
+        assert check_focus() == focus
+        edit("apply_batch", operations=[op("inspect_metadata.events", action="list")])
+        assert check_focus() == focus
+        live("inspect_sprite", sprite=disk, operation=dict(kind="info"))
+        assert check_focus() == focus
+        fails("No layer", live, "inspect_sprite", sprite=disk, operation=dict(kind="cels", layer="absent"))
+        assert check_focus() == focus
+        target = root / "live-export.png"
+        saved = edit("save_sprite", file=str(target))
+        assert saved["sprite"]["filename"] == str(target) and saved["sprite"]["hasFile"]
+        assert not saved["sprite"]["modified"] and len(saved["files"]) == 3, saved
+        assert all(Path(f).is_file() and Path(f).parent == root for f in saved["files"])
+    finally:
+        for sid in reversed(ids):
+            live("close_sprite", sprite=sid, discardChanges=True)
+    print("Live tab restoration, selected clear, tag undo and failed sequence saves passed")
+
+
 def live_checks(c, root):
     def live(tool, /, **args):
         return c.call(tool, backend="live", **args)
 
     assert live("inspect_editor", operation=dict(kind="state"))["ui"]
     assert live("inspect_editor", operation=dict(kind="sprites")) == [], "need an empty editor"
+    live_scope_checks(live, root)
     sid = live("create_sprite", operation=dict(kind="blank",width=8,height=8,background="#ffaa00"))["id"]
     try:
         fails("never been saved", live, "close_sprite", sprite=sid, save=True)
@@ -822,6 +960,7 @@ def main():
                 assert (install / file).read_bytes() == (ROOT / "extension" / file).read_bytes()
             batch_checks(c, root)
             integrity_checks(c, root, binary)
+            scope_checks(c, root)
             feature_checks(c, root)
             production_checks(c, root)
             unreal_checks(c, root)

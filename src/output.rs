@@ -65,7 +65,7 @@ impl Editor {
             fs::copy(&file, &stage)?;
         }
         args["file"] = json!(stage);
-        let mut meta = self.invoke("snapshot", mode, &args).await?["result"].take();
+        let mut meta = self.invoke("snapshot", mode, &args, true).await?["result"].take();
         ensure!(meta.is_object(), "missing snapshot result");
         if let Some(dest) = out {
             check_native(&stage)?;
@@ -99,7 +99,7 @@ impl Editor {
                 req[k] = v.clone()
             }
         }
-        let mut result = self.invoke("inspect_frames", mode, &req).await?["result"].take();
+        let mut result = self.invoke("inspect_frames", mode, &req, true).await?["result"].take();
         let tracks: Tracks = serde_json::from_value(result["tracks"].take())?;
         let seq: Sequence = serde_json::from_value(result)?;
         let size = seq.check(&out)?;

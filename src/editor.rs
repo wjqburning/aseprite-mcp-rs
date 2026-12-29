@@ -147,7 +147,7 @@ impl Editor {
                 return reference::lookup(name, &a);
             }
             "status" => {
-                let batch = match self.invoke("ping", "batch", &json!({})).await {
+                let batch = match self.invoke("ping", "batch", &json!({}), true).await {
                     Ok(mut r) => r["result"].take(),
                     Err(e) => json!(format!("{e:#}")),
                 };
@@ -251,7 +251,7 @@ impl Editor {
         let closing = name == "close_sprite" && a["save"] == true;
         if closing || (name == "save_sprite" && a["file"].is_null()) {
             ensure!(a["copy"] != true, "file is required when copy=true");
-            let info = self.invoke("get_sprite_info", mode, &a).await?;
+            let info = self.invoke("get_sprite_info", mode, &a, false).await?;
             let info = &info["result"];
             ensure!(
                 info["hasFile"] == true,
@@ -265,19 +265,25 @@ impl Editor {
             a = json!({"sprite":sprite,"file":info["filename"]});
         }
         let handler = if closing { "save_sprite" } else { name };
-        let writes = writes::Writes::begin(handler, &a, mode == "batch" && !read_only)?;
-        let saved = writes.verify(handler, self.invoke(handler, mode, &a).await?)?;
+        let writes = writes::Writes::begin(handler, &mut a, mode == "batch" && !read_only)?;
+        let saved = writes.verify(handler, self.invoke(handler, mode, &a, read_only).await?)?;
         if closing {
             // Re-check isModified in Lua, even if a caller also sent discardChanges.
             return Ok(present(
-                self.invoke("close_sprite", mode, &json!({"sprite":a["sprite"]}))
+                self.invoke("close_sprite", mode, &json!({"sprite":a["sprite"]}), false)
                     .await?,
             ));
         }
         Ok(present(saved))
     }
-    pub async fn invoke(&self, name: &str, mode: &str, args: &Value) -> Result<Value> {
-        let body = serde_json::to_string(&json!({"tool":name,"args":args}))?;
+    pub async fn invoke(
+        &self,
+        name: &str,
+        mode: &str,
+        args: &Value,
+        read_only: bool,
+    ) -> Result<Value> {
+        let body = serde_json::to_string(&json!({"tool":name,"args":args,"readOnly":read_only}))?;
         if mode == "live" {
             let limit = if name == "ask_user" {
                 seconds(args, "timeoutSeconds", Duration::from_secs(300))?
@@ -342,7 +348,7 @@ impl Editor {
                 ));
             }
             return Ok(present(
-                self.invoke("open_sprite", "live", &json!({"file":a["file"]}))
+                self.invoke("open_sprite", "live", &json!({"file":a["file"]}), false)
                     .await?,
             ));
         }

@@ -71,7 +71,7 @@ impl Editor {
         let d = tempfile::tempdir()?;
         let out = d.path().join("preview.png");
         a["out"] = json!(out);
-        let mut meta = self.invoke(name, mode, &a).await?["result"].take();
+        let mut meta = self.invoke(name, mode, &a, true).await?["result"].take();
         meta.as_object_mut()
             .context("missing preview metadata")?
             .remove("file");
@@ -145,7 +145,7 @@ impl Editor {
             req["active"] = json!(true)
         }
         let s: Sequence = serde_json::from_value(
-            self.invoke("inspect_frames", mode, &req).await?["result"].take(),
+            self.invoke("inspect_frames", mode, &req, true).await?["result"].take(),
         )?;
         let images = s.load(&out)?;
         let scale = number(a, "scale", 1);

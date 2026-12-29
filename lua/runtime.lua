@@ -3,7 +3,7 @@
 -- runner.lua) or inside the GUI through the bridge extension. Rust resolves
 -- grouped tools to individual operations before calling a Lua handler.
 
-local MCP = { version = "0.7.1", mode = "batch", handlers = {} }
+local MCP = { version = "0.7.2", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)
@@ -397,7 +397,13 @@ local function resolve_sprite(ref)
 end
 
 function MCP.sprite(ref)
-  return touch(resolve_sprite(ref))
+  local spr = touch(resolve_sprite(ref))
+  local query = MCP.ctx.query
+  if query and not query.existing[spr.id] then
+    query.existing[spr.id] = true
+    query.opened[#query.opened+1] = spr
+  end
+  return spr
 end
 
 local function walk_layers(container, out, prefix)
@@ -439,7 +445,6 @@ function MCP.layer(spr, ref, opts)
     if not e then fail("Layer index %d out of range (1..%d)", ref, #all) end
     return e.layer
   end
-  for _, e in ipairs(all) do if e.path == ref then return e.layer end end
   if ref:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then
     for _, e in ipairs(all) do
       local ok, u = pcall(function() return tostring(e.layer.uuid) end)
@@ -447,12 +452,14 @@ function MCP.layer(spr, ref, opts)
     end
   end
   local found = {}
-  for _, e in ipairs(all) do if e.layer.name == ref then found[#found + 1] = e end end
+  for _, e in ipairs(all) do
+    if e.path == ref or e.layer.name == ref then found[#found + 1] = e end
+  end
   if #found == 1 then return found[1].layer end
   if #found > 1 then
     local paths = {}
     for _, e in ipairs(found) do paths[#paths + 1] = e.path end
-    fail("Layer name '%s' is ambiguous; use a path: %s", ref, table.concat(paths, ", "))
+    fail("Layer '%s' is ambiguous; use a unique path or layer index: %s", ref, table.concat(paths, ", "))
   end
   local names = {}
   for _, e in ipairs(all) do names[#names + 1] = e.path end
@@ -474,6 +481,9 @@ end
 
 -- Resolves {from, to} | frames list | tag name | "all" into a list of frame numbers.
 function MCP.frame_list(spr, a)
+  local selectors = (a.frame and 1 or 0) + (a.frames and 1 or 0)
+    + (a.tag and 1 or 0) + ((a.from or a.to) and 1 or 0)
+  if selectors > 1 then fail("Choose one frame, frames, tag or range") end
   local res = {}
   if a.frames == "all" then
     for i = 1, #spr.frames do res[#res + 1] = i end
@@ -485,13 +495,25 @@ function MCP.frame_list(spr, a)
   elseif a.from ~= nil or a.to ~= nil then
     local from, to = a.from or 1, a.to or #spr.frames
     MCP.frame(spr, from); MCP.frame(spr, to)
+    if from > to then fail("Frame range starts after its end") end
     for i = from, to do res[#res + 1] = i end
   elseif a.frame ~= nil then
     res[1] = MCP.frame(spr, a.frame).frameNumber
   else
     res[1] = MCP.frame(spr, nil).frameNumber
   end
+  if #res == 0 then fail("Empty frame list") end
   return res
+end
+
+-- Edits address a set. Ordered playback and comparisons can repeat a frame.
+local function edit_frames(spr, a)
+  local list, seen = MCP.frame_list(spr, a), {}
+  for _, n in ipairs(list) do
+    if seen[n] then fail("Duplicate frame %d", n) end
+    seen[n] = true
+  end
+  return list, seen
 end
 
 function MCP.tag(spr, ref)
@@ -669,11 +691,12 @@ function MCP.tileset_info(ts, index)
 end
 
 function MCP.sprite_summary(s)
+  local query = MCP.ctx.query
   return {
     id = s.id, filename = s.filename, width = s.width, height = s.height,
     colorMode = color_mode_name(s.colorMode), frames = #s.frames,
     layers = #walk_layers(s, {}), modified = s.isModified, hasFile = s.hasAssociatedFile,
-    active = (app.sprite == s) or nil,
+    active = (query and query.active == s) or (not query and app.sprite == s) or nil,
   }
 end
 
@@ -728,10 +751,24 @@ local function new_image(spr, w, h, colorMode)
 end
 MCP.new_image = new_image
 
+local function locked_ancestor(layer)
+  local parent = layer
+  while parent and parent ~= layer.sprite do
+    if not parent.isEditable then return parent end
+    parent = parent.parent
+  end
+end
+
+local function writable(layer)
+  local locked = locked_ancestor(layer)
+  if locked then fail("Layer '%s' is locked", locked.name) end
+  return layer
+end
+
 -- Returns the cel at layer/frame, creating an empty one if needed.
 function MCP.editable_cel(spr, layer, frame)
   if layer.isGroup then fail("Layer '%s' is a group; pick an image layer", layer.name) end
-  if not layer.isEditable then fail("Layer '%s' is locked", layer.name) end
+  writable(layer)
   local cel = layer:cel(frame)
   if not cel then
     cel = spr:newCel(layer, frame, new_image(spr, spr.width, spr.height, layer.isTilemap and ColorMode.TILEMAP or nil), Point(0, 0))
@@ -771,7 +808,7 @@ end
 function MCP.place_image(spr, layer, frame, src, pos, opts)
   opts = opts or {}
   if layer.isGroup then fail("Layer '%s' is a group; pick an image layer", layer.name) end
-  if not layer.isEditable then fail("Layer '%s' is locked", layer.name) end
+  writable(layer)
   src = MCP.to_sprite_mode(spr, src)
   local mode = opts.mode or "blend"
   local cel = layer:cel(frame)
@@ -907,13 +944,61 @@ local function handler(name, mutates, fn)
 end
 MCP.handler = handler
 
+-- Keep temporary tabs and activation changes private to a query, even if
+-- a later lookup fails. Never close an existing or independently opened tab.
+local function with_inputs(fn)
+  local q = {active=app.sprite, layer=app.layer, frame=app.frame, existing={}, opened={}}
+  for _,s in ipairs(app.sprites) do q.existing[s.id] = true end
+  MCP.ctx.query = q
+  local ok, result = pcall(fn)
+  MCP.ctx.query = nil
+  for i=#q.opened,1,-1 do
+    local s = q.opened[i]
+    if s.isValid and not s.isModified then s:close() end
+  end
+  if q.active and q.active.isValid then
+    if app.sprite ~= q.active then app.sprite = q.active end
+    if q.layer and app.layer ~= q.layer then app.layer = q.layer end
+    if q.frame and app.frame ~= q.frame then app.frame = q.frame end
+  end
+  if not ok then error(result,0) end
+  return result
+end
+
+local single_image = {png=true,jpg=true,jpeg=true,bmp=true,tga=true,pcx=true,qoi=true,svg=true}
+local function expect_files(file, count)
+  if single_image[app.fs.fileExtension(file):lower()] then MCP.ctx.expectedFiles = count end
+end
+
+local function save_document(spr, file, field, copy)
+  local path = MCP.ctx.stage[field] or file
+  if path ~= file then expect_files(file, #spr.frames) end
+  if copy then return spr:saveCopyAs(path) end
+  if path ~= file and MCP.mode == "live" then
+    -- Check the generated sequence before saveAs can mark the live tab clean.
+    if spr:saveCopyAs(path) == false then fail("Save failed for " .. file) end
+    local files = app.fs.listFiles(app.fs.filePath(path))
+    if #files == 0 or (MCP.ctx.expectedFiles and #files ~= MCP.ctx.expectedFiles) then
+      fail("Save failed for " .. file)
+    end
+    for _,name in ipairs(files) do
+      local dest = app.fs.joinPath(app.fs.filePath(file), name)
+      if app.fs.isDirectory(dest) then fail("invalid output file: " .. dest) end
+    end
+  end
+  local ok = spr:saveAs(path)
+  if path ~= file then spr.filename = file end
+  return ok
+end
+
 function MCP.dispatch(reqText)
   local ok, req = pcall(json.decode, reqText)
   if not ok then return json.encode({ ok = false, error = "Bad request: " .. tostring(req) }) end
   local h = MCP.handlers[req.tool]
   if not h then return json.encode({ ok = false, error = "Unknown tool '" .. tostring(req.tool) .. "'" }) end
   local args = req.args or {}
-  MCP.ctx = { touched = {}, output = {}, args = args, inCall = true }
+  MCP.ctx = { touched = {}, output = {}, args = args, inCall = true, stage = args._stage or {} }
+  args._stage = nil
   local tb
   local mutates = h.mutates
   if type(mutates) == "function" then mutates = mutates(args) end
@@ -923,7 +1008,11 @@ function MCP.dispatch(reqText)
   end
   drop_floating()
   local ok2, result = xpcall(function()
-    local r = MCP.quietly(function() return h.fn(args) end)
+    local function run() return h.fn(args) end
+    local r = MCP.quietly(function()
+      if req.readOnly and MCP.mode == "live" then return with_inputs(run) end
+      return run()
+    end)
     drop_floating()
     return r
   end, function(e)
@@ -942,13 +1031,17 @@ function MCP.dispatch(reqText)
       if spr.isValid and spr.hasAssociatedFile and not seen[spr.id] then
         seen[spr.id] = true
         local file = spr.filename
-        local okSave, resultSave = pcall(function() return spr:saveAs(file) end)
+        local okSave, resultSave = pcall(function()
+          if file == (args.filename or args.sprite) then return save_document(spr,file,"writeback") end
+          return spr:saveAs(file)
+        end)
         if okSave and resultSave ~= false and not spr.isModified then saved[#saved + 1] = file
         else resp.warning = "Save failed for " .. file .. ": " .. tostring(resultSave) end
       end
     end
     if #saved > 0 then resp.saved = saved end
   end
+  resp.expectedFiles = MCP.ctx.expectedFiles
   if MCP.mode == "live" and app.isUIAvailable then pcall(app.refresh) end
   MCP.ctx.inCall = false
   local okEnc, text = pcall(json.encode, resp)
@@ -1126,7 +1219,7 @@ handler("new_sprite", false, function(a)
   if a.layerName then spr.layers[1].name = a.layerName end
   local saved
   if a.file then
-    spr:saveAs(a.file)
+    if save_document(spr,a.file,"file") == false then fail("Save failed for " .. a.file) end
     saved = spr.filename
   elseif MCP.mode == "batch" then
     fail("In batch mode new_sprite needs 'file' (a path to save to), otherwise the sprite is lost when the process exits")
@@ -1156,10 +1249,10 @@ handler("save_sprite", false, function(a)
   local file = a.file or spr.filename
   if a.copy then
     if not a.file then fail("'file' is required when copy=true") end
-    spr:saveCopyAs(file)
+    if save_document(spr,file,"file",true) == false then fail("Save failed for " .. file) end
   else
     if not a.file and not spr.hasAssociatedFile then fail("Sprite has never been saved; pass 'file'") end
-    spr:saveAs(file)
+    if save_document(spr,file,"file") == false then fail("Save failed for " .. file) end
   end
   return { saved = file, sprite = MCP.sprite_summary(spr) }
 end)
@@ -1257,8 +1350,9 @@ handler("flip_rotate", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local layer = a.layer ~= nil and MCP.layer(spr, a.layer) or nil
   local frame = a.frame ~= nil and MCP.frame(spr, a.frame) or nil
-  MCP.activate(spr, layer, frame)
   local target = a.target or "sprite"
+  if target ~= "sprite" then writable(layer or MCP.layer(spr)) end
+  MCP.activate(spr, layer, frame)
   local angle = a.rotate == 270 and -90 or a.rotate
   local function run(cmdTarget)
     if a.flip then app.command.Flip{ target = cmdTarget, orientation = a.flip } end
@@ -1373,7 +1467,7 @@ end)
 
 handler("delete_layer", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local l = MCP.layer(spr, a.layer)
+  local l = writable(MCP.layer(spr, a.layer))
   local name = MCP.layer_path(l)
   spr:deleteLayer(l)
   return { deleted = name, layers = #walk_layers(spr, {}) }
@@ -1410,7 +1504,7 @@ end)
 
 handler("convert_layer", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local l = MCP.layer(spr, a.layer)
+  local l = writable(MCP.layer(spr, a.layer))
   MCP.activate(spr, l, nil)
   if a.to == "background" then app.command.BackgroundFromLayer()
   elseif a.to == "layer" then app.command.LayerFromBackground()
@@ -1542,6 +1636,13 @@ end)
 local function relocate_frame(spr, from, to)
   if from == to then return end
   local duration = spr.frames[from].duration
+  -- Removing a tag's only frame would destroy the tag and its metadata.
+  local singles = {}
+  for _, tag in ipairs(spr.tags) do
+    if tag.fromFrame.frameNumber == from and tag.toFrame.frameNumber == from then
+      singles[#singles+1] = tag
+    end
+  end
   local insertAt = to > from and to + 1 or to
   spr:newEmptyFrame(insertAt)
   local src = from >= insertAt and from + 1 or from
@@ -1552,6 +1653,17 @@ local function relocate_frame(spr, from, to)
     end
   end
   spr.frames[insertAt].duration = duration
+  for _, tag in ipairs(singles) do
+    local dest = spr.frames[insertAt]
+    -- Extend the range before shrinking it so its endpoints never cross.
+    if insertAt > src then
+      tag.toFrame = dest
+      tag.fromFrame = dest
+    else
+      tag.fromFrame = dest
+      tag.toFrame = dest
+    end
+  end
   spr:deleteFrame(spr.frames[src])
 end
 
@@ -1585,7 +1697,7 @@ end)
 
 handler("delete_frames", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local list = MCP.frame_list(spr, a)
+  local list = edit_frames(spr, a)
   if #list >= #spr.frames then fail("Cannot delete every frame") end
   table.sort(list, function(x, y) return x > y end)
   app.transaction("MCP delete frames", function()
@@ -1602,7 +1714,7 @@ end)
 handler("set_frame_duration", true, function(a)
   local spr = MCP.sprite(a.sprite)
   if a.durationMs == nil then fail("durationMs is required") end
-  local list = MCP.frame_list(spr, a)
+  local list = edit_frames(spr, a)
   app.transaction("MCP frame duration", function()
     for _, n in ipairs(list) do spr.frames[n].duration = a.durationMs / 1000 end
   end)
@@ -1638,7 +1750,7 @@ handler("get_cels", false, function(a)
   local res = {}
   local layer = a.layer ~= nil and MCP.layer(spr, a.layer) or nil
   local frames
-  if a.frame ~= nil or a.frames ~= nil or a.from ~= nil or a.tag ~= nil then frames = {}
+  if a.frame ~= nil or a.frames ~= nil or a.from ~= nil or a.to ~= nil or a.tag ~= nil then frames = {}
     for _, n in ipairs(MCP.frame_list(spr, a)) do frames[n] = true end
   end
   for _, c in ipairs(spr.cels) do
@@ -1651,7 +1763,7 @@ end)
 
 handler("update_cel", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local l = MCP.layer(spr, a.layer)
+  local l = writable(MCP.layer(spr, a.layer))
   local f = MCP.frame(spr, a.frame)
   local c = l:cel(f)
   if not c then fail("No cel at layer '%s' frame %d", l.name, f.frameNumber) end
@@ -1670,8 +1782,8 @@ end)
 
 handler("delete_cel", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local l = MCP.layer(spr, a.layer)
-  local list = MCP.frame_list(spr, a)
+  local l = writable(MCP.layer(spr, a.layer))
+  local list = edit_frames(spr, a)
   local deleted = {}
   app.transaction("MCP delete cels", function()
     for _, n in ipairs(list) do
@@ -1691,6 +1803,7 @@ handler("copy_cel", true, function(a)
   local c = sl:cel(sf)
   if not c then fail("No source cel") end
   local dl = (a.toLayer ~= nil or srcSpr ~= spr) and MCP.layer(spr, a.toLayer) or sl
+  writable(dl)
   local df = (a.toFrame ~= nil or srcSpr ~= spr) and MCP.frame(spr, a.toFrame) or sf
   local img = c.image:clone()
   local pos = c.position
@@ -1852,7 +1965,7 @@ local TOOL_INKS = { simple = Ink.SIMPLE, alpha_compositing = Ink.ALPHA_COMPOSITI
 
 handler("use_tool", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local layer = MCP.layer(spr, a.layer)
+  local layer = writable(MCP.layer(spr, a.layer))
   local frame = MCP.frame(spr, a.frame)
   if not a.tool then fail("'tool' is required") end
   local pts = {}
@@ -1919,8 +2032,10 @@ end)
 
 handler("clear", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local layer = MCP.layer(spr, a.layer)
-  local list = MCP.frame_list(spr, a)
+  if a.useSelection and a.rect then fail("Choose rect or useSelection, not both") end
+  if a.useSelection and spr.selection.isEmpty then fail("No selection to clear") end
+  local layer = writable(MCP.layer(spr, a.layer))
+  local list = edit_frames(spr, a)
   local r = a.rect and rect_in(a.rect) or nil
   local n = 0
   app.transaction("MCP clear", function()
@@ -1933,7 +2048,7 @@ handler("clear", true, function(a)
         if r then
           local local_r = Rectangle(r.x - pos.x, r.y - pos.y, r.width, r.height)
           if fillPx then img:clear(local_r, fillPx) else img:clear(local_r) end
-        elseif a.useSelection and not spr.selection.isEmpty then
+        elseif a.useSelection then
           for it in img:pixels() do
             if spr.selection:contains(it.x + pos.x, it.y + pos.y) then
               it(fillPx or img.spec.transparentColor)
@@ -1960,17 +2075,23 @@ end)
 handler("replace_color", true, function(a)
   local spr = MCP.sprite(a.sprite)
   -- Here from/to identify colors, not the endpoints of a frame range.
-  local list = MCP.frame_list(spr, { frame = a.frame, frames = a.frames, tag = a.tag })
+  local list = edit_frames(spr, { frame = a.frame, frames = a.frames, tag = a.tag })
   local layers = {}
-  if a.layer ~= nil then layers[1] = MCP.layer(spr, a.layer)
-  else for _, e in ipairs(walk_layers(spr, {})) do if e.layer.isImage and not e.layer.isTilemap then layers[#layers + 1] = e.layer end end end
+  if a.layer ~= nil then layers[1] = writable(MCP.layer(spr, a.layer))
+  else
+    for _, e in ipairs(walk_layers(spr, {})) do
+      if e.layer.isImage and not e.layer.isTilemap and not locked_ancestor(e.layer) then
+        layers[#layers + 1] = e.layer
+      end
+    end
+  end
   local tol = a.tolerance or 0
   local changed = 0
   app.transaction("MCP replace color", function()
     for _, l in ipairs(layers) do
       for _, fn in ipairs(list) do
         local cel = l:cel(fn)
-        if cel and l.isEditable then
+        if cel then
           local img = cel.image:clone()
           local from = MCP.pixel(img, a.from)
           local to = MCP.pixel(img, a.to)
@@ -1994,7 +2115,7 @@ end)
 
 handler("apply_filter", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local layer = a.layer ~= nil and MCP.layer(spr, a.layer) or nil
+  local layer = writable(MCP.layer(spr, a.layer))
   local frame = a.frame ~= nil and MCP.frame(spr, a.frame) or nil
   MCP.activate(spr, layer, frame)
   local cmd = app.command[a.filter]
@@ -2139,8 +2260,12 @@ handler("selection_edit", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local layer = a.layer ~= nil and MCP.layer(spr, a.layer) or nil
   local frame = a.frame ~= nil and MCP.frame(spr, a.frame) or nil
-  MCP.activate(spr, layer, frame)
   local act = a.action
+  if act == "cut" or act == "paste" or act == "delete" or act == "fill" or act == "stroke"
+    or act == "move_content" or act == "new_layer_via_cut" then
+    writable(layer or MCP.layer(spr))
+  end
+  MCP.activate(spr, layer, frame)
   local C = app.command
   if act == "copy" then C.Copy()
   elseif act == "copy_merged" then C.CopyMerged()
@@ -2409,6 +2534,7 @@ handler("tilemap", function(a) return a.action == "set" end, function(a)
     return { origin = point_out(cel.position), tileSize = size_out(grid.tileSize),
              columns = img.width, rows = json.array(rows) }
   end
+  writable(layer)
   local cel = layer:cel(frame)
   if not cel then
     local cols, rws = math.ceil(spr.width / tw), math.ceil(spr.height / th)
@@ -2443,19 +2569,30 @@ end)
 handler("export", false, function(a)
   local spr = MCP.sprite(a.sprite)
   if type(a.file) ~= "string" then fail("'file' is required") end
-  local p = { ui = false, filename = a.file }
+  local stage = MCP.ctx.stage
+  local p = { ui = false, filename = stage.file or a.file }
   if a.scale then p.scale = a.scale end
   if a.tag then p.tag = a.tag end
   if a.slice then p.slice = a.slice end
 
   if a.aniDir then p.aniDir = a.aniDir end
-  if a.filenameFormat then p.filenameFormat = a.filenameFormat end
+  if a.filenameFormat then
+    p.filenameFormat = stage.filenameFormat
+    p.filename = app.fs.joinPath(app.fs.filePath(p.filenameFormat),app.fs.fileName(a.file))
+  end
   if a.bounds then p.bounds = rect_in(a.bounds) end
   if a.ignoreEmpty ~= nil then p.ignoreEmpty = a.ignoreEmpty end
   if a.playSubtags ~= nil then p.playSubtags = a.playSubtags end
+  local function write(doc)
+    local tag = p.tag and MCP.tag(doc,p.tag)
+    if not p.ignoreEmpty and not p.playSubtags then
+      expect_files(p.filename, tag and tag.toFrame.frameNumber-tag.fromFrame.frameNumber+1 or #doc.frames)
+    end
+    if app.command.SaveFileCopyAs(p) == false then fail("Save failed for " .. a.file) end
+  end
   local function run()
     if a.fromFrame == nil and a.toFrame == nil then
-      app.command.SaveFileCopyAs(p)
+      write(spr)
       return
     end
     -- SaveFileCopyAs keeps its frame list between calls in the GUI and appends
@@ -2473,7 +2610,7 @@ handler("export", false, function(a)
         for i = #copy.tags, 1, -1 do copy:deleteTag(copy.tags[i]) end
       end
       app.sprite = copy
-      app.command.SaveFileCopyAs(p)
+      write(copy)
     end)
     copy:close()
     app.sprite = spr
@@ -2497,9 +2634,10 @@ handler("export_sprite_sheet", false, function(a)
   end
   if p.textureFilename == nil then fail("'textureFilename' is required") end
   if p.type == nil then p.type = "horizontal" end
-  app.command.ExportSpriteSheet(p)
-  local res = { texture = p.textureFilename, data = p.dataFilename }
-  return res
+  p.textureFilename = MCP.ctx.stage.textureFilename
+  p.dataFilename = MCP.ctx.stage.dataFilename
+  if app.command.ExportSpriteSheet(p) == false then fail("Save failed for sprite sheet") end
+  return { texture = a.textureFilename, data = a.dataFilename }
 end)
 
 handler("import_sprite_sheet", false, function(a)
@@ -2514,7 +2652,7 @@ handler("import_sprite_sheet", false, function(a)
   elseif a.padding then p.padding = Size(a.padding.width or 0, a.padding.height or 0) end
   if a.partialTiles ~= nil then p.partialTiles = a.partialTiles end
   app.command.ImportSpriteSheet(p)
-  if a.saveAs then spr:saveAs(a.saveAs) end
+  if a.saveAs and save_document(spr,a.saveAs,"saveAs") == false then fail("Save failed for " .. a.saveAs) end
   return MCP.sprite_info(spr)
 end)
 
@@ -2524,23 +2662,13 @@ local function editable(layer)
   if not layer.isImage or layer.isTilemap or layer.isReference then
     fail("Choose a regular image layer, got '%s'", layer.name)
   end
-  local parent = layer
-  while parent and parent ~= layer.sprite do
-    if not parent.isEditable then fail("Layer '%s' is locked", parent.name) end
-    parent = parent.parent
-  end
-  return layer
+  return writable(layer)
 end
 
 local function scope(spr, a)
   if a.frames and a.tag then fail("Choose frames or tag, not both") end
-  local list = MCP.frame_list(spr, {frames=a.frames or (not a.tag and "all"), tag=a.tag})
-  if #list == 0 or #list > 512 then fail("Choose 1 to 512 frames") end
-  local seen = {}
-  for _, n in ipairs(list) do
-    if seen[n] then fail("Duplicate frame %d", n) end
-    seen[n] = true
-  end
+  local list, seen = edit_frames(spr, {frames=a.frames or (not a.tag and "all"), tag=a.tag})
+  if #list > 512 then fail("Choose 1 to 512 frames") end
   return list, seen
 end
 
@@ -2900,42 +3028,20 @@ handler("generate_outline", true, function(a)
   return {changedPixels=count, changedCels=#plan}
 end)
 
--- Track only documents opened by this call. Keep the user's current tab
--- and any pre-existing unsaved document, including on a failed render.
-local function with_inputs(fn)
-  local active, existing, opened = app.sprite, {}, {}
-  for _, s in ipairs(app.sprites) do existing[s.id] = true end
-  local function resolve(ref)
-    local spr = MCP.sprite(ref)
-    if not existing[spr.id] then
-      existing[spr.id] = true
-      opened[#opened+1] = spr
-    end
-    return spr
-  end
-  local ok, result = pcall(fn,resolve)
-  for i=#opened,1,-1 do opened[i]:close() end
-  if active and active.isValid then app.sprite = active end
-  if not ok then error(result,0) end
-  return result
-end
-
 handler("compose_preview", false, function(a)
-  return with_inputs(function(resolve)
-    local pixels = a.width*a.height
+  local pixels = a.width*a.height
+  check_size(pixels)
+  local scene = Image(a.width,a.height,ColorMode.RGB)
+  scene:clear(a.background and MCP.color(a.background).rgbaPixel or 0)
+  for _,item in ipairs(a.items) do
+    local spr = MCP.sprite(item.sprite)
+    local n = MCP.frame(spr,item.frame or 1).frameNumber
+    pixels = pixels + spr.width*spr.height
     check_size(pixels)
-    local scene = Image(a.width,a.height,ColorMode.RGB)
-    scene:clear(a.background and MCP.color(a.background).rgbaPixel or 0)
-    for _,item in ipairs(a.items) do
-      local spr = resolve(item.sprite)
-      local n = MCP.frame(spr,item.frame or 1).frameNumber
-      pixels = pixels + spr.width*spr.height
-      check_size(pixels)
-      scene:drawImage(MCP.render(spr,n), Point(item.x,item.y),item.opacity or 255,BlendMode.NORMAL)
-    end
-    scene:saveAs(a.out)
-    return {width=a.width,height=a.height,items=#a.items}
-  end)
+    scene:drawImage(MCP.render(spr,n), Point(item.x,item.y),item.opacity or 255,BlendMode.NORMAL)
+  end
+  scene:saveAs(a.out)
+  return {width=a.width,height=a.height,items=#a.items}
 end)
 
 local function same_table(left,right)
@@ -2946,36 +3052,34 @@ local function same_table(left,right)
 end
 
 handler("snapshot", false, function(a)
-  return with_inputs(function(resolve)
-    if a.action=="create" then
-      local src = resolve(a.sprite)
-      src:saveCopyAs(a.file)
-      return {frames=#src.frames}
-    end
-    local current = a.action=="compare" and resolve(a.sprite)
-    local old = resolve(a.file)
-    if a.action=="restore" then return {frames=#old.frames} end
-    local length = math.max(#old.frames,#current.frames)
-    if length>512 then fail("Compare supports up to 512 frames") end
-    local resized = old.width~=current.width or old.height~=current.height
-    if not resized then check_size(length*old.width*old.height) end
-    local diff, timing = json.array({}), json.array({})
-    for i=1,length do
-      local absent = i>#old.frames or i>#current.frames
-      if absent or resized or not MCP.render(old,i):isEqual(MCP.render(current,i)) then diff[#diff+1]=i end
-      if absent or old.frames[i].duration~=current.frames[i].duration then timing[#timing+1]=i end
-    end
-    local function tags(s)
-      local out = {}
-      for i,t in ipairs(s.tags) do out[i] = MCP.tag_info(t) end
-      return out
-    end
-    return {changedFrames=diff, timingChanges=timing, canvasChanged=resized,
-            anchorsChanged=not same_table(read_track(old,anchorTrack),read_track(current,anchorTrack)),
-            eventsChanged=not same_table(read_track(old,eventTrack),read_track(current,eventTrack)),
-            tagsChanged=not same_table(tags(old),tags(current)),
-            frames=#current.frames, snapshotFrames=#old.frames}
-  end)
+  if a.action=="create" then
+    local src = MCP.sprite(a.sprite)
+    src:saveCopyAs(a.file)
+    return {frames=#src.frames}
+  end
+  local current = a.action=="compare" and MCP.sprite(a.sprite)
+  local old = MCP.sprite(a.file)
+  if a.action=="restore" then return {frames=#old.frames} end
+  local length = math.max(#old.frames,#current.frames)
+  if length>512 then fail("Compare supports up to 512 frames") end
+  local resized = old.width~=current.width or old.height~=current.height
+  if not resized then check_size(length*old.width*old.height) end
+  local diff, timing = json.array({}), json.array({})
+  for i=1,length do
+    local absent = i>#old.frames or i>#current.frames
+    if absent or resized or not MCP.render(old,i):isEqual(MCP.render(current,i)) then diff[#diff+1]=i end
+    if absent or old.frames[i].duration~=current.frames[i].duration then timing[#timing+1]=i end
+  end
+  local function tags(s)
+    local out = {}
+    for i,t in ipairs(s.tags) do out[i] = MCP.tag_info(t) end
+    return out
+  end
+  return {changedFrames=diff, timingChanges=timing, canvasChanged=resized,
+          anchorsChanged=not same_table(read_track(old,anchorTrack),read_track(current,anchorTrack)),
+          eventsChanged=not same_table(read_track(old,eventTrack),read_track(current,eventTrack)),
+          tagsChanged=not same_table(tags(old),tags(current)),
+          frames=#current.frames, snapshotFrames=#old.frames}
 end)
 end
 
@@ -3359,7 +3463,8 @@ handler("link_cels", true, function(a)
   local layers = {}
   if a.layers then for i, ref in ipairs(a.layers) do layers[i] = MCP.layer(spr, ref) end
   else layers[1] = MCP.layer(spr, a.layer) end
-  local frames = MCP.frame_list(spr, a)
+  for _,layer in ipairs(layers) do writable(layer) end
+  local frames = edit_frames(spr, a)
   local action = a.action or "link"
   if action == "link" then
     if #frames < 2 then fail("Linking needs at least 2 frames") end
@@ -3735,7 +3840,7 @@ handler("duplicate_sprite", false, function(a)
   local spr = MCP.sprite(a.sprite)
   if MCP.mode == "batch" and not a.file then fail("In batch mode duplicate_sprite needs 'file'") end
   local copy = Sprite(spr)
-  if a.file then copy:saveAs(a.file) end
+  if a.file and save_document(copy,a.file,"file") == false then fail("Save failed for " .. a.file) end
   app.sprite = copy
   return MCP.sprite_summary(copy)
 end)

@@ -3228,7 +3228,7 @@
               "x-handler": "merge_layers"
             },
             {
-              "description": "Deletes one frame, a range, a list, or a tag's frames.",
+              "description": "Choose one selector to delete frames. Use frame, a from/to range, a nonempty frames list without duplicates, or tag. Omitting all selectors deletes the active frame.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -3343,7 +3343,7 @@
               "x-handler": "delete_cel"
             },
             {
-              "description": "Clears a layer's cel(s) to transparent (or fills with a color): whole cel, a rect, or the selected area.",
+              "description": "Clear or fill unlocked cels. Pass rect or useSelection=true to limit the edit. Omitting both affects the entire cel.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -3423,7 +3423,8 @@
                   "additionalProperties": false
                 },
                 "useSelection": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "Requires a nonempty selection. Cannot be combined with rect."
                 },
                 "color": {
                   "anyOf": [
@@ -7586,7 +7587,7 @@
               "x-handler": "export"
             },
             {
-              "description": "Exports a sprite sheet image plus optional JSON data (File > Export Sprite Sheet). Supports layouts, padding, trimming, extrusion, splitting by layers/tags, tilesets, and listing layers/tags/slices in the JSON.",
+              "description": "Export a sprite sheet image and optional JSON data to distinct files. Supports layouts, padding, trimming, extrusion, splitting by layers/tags, tilesets, and listing layers/tags/slices in the JSON.",
               "type": "object",
               "properties": {
                 "kind": {

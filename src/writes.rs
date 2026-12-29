@@ -1,8 +1,8 @@
 // Aseprite can report success even when the filesystem rejected the write.
-// Check the actual products before acknowledging a save or closing a tab.
+// Render sequences and sheets privately, then publish only complete sets.
 use super::*;
 use std::{
-    fs::File,
+    fs::{self, File},
     io::ErrorKind,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -10,138 +10,192 @@ use std::{
 
 #[derive(PartialEq)]
 struct Stamp {
+    dev: u64,
     inode: u64,
     bytes: u64,
     modified: std::time::SystemTime,
 }
+fn stamp(path: &Path) -> Result<Option<Stamp>> {
+    match path.symlink_metadata() {
+        Ok(m) => {
+            ensure!(m.is_file(), "invalid output file: {}", path.display());
+            Ok(Some(Stamp {
+                dev: m.dev(),
+                inode: m.ino(),
+                bytes: m.len(),
+                modified: m.modified()?,
+            }))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+fn validate(path: &Path, before: Option<&Stamp>) -> Result<()> {
+    let current = stamp(path)?;
+    ensure!(
+        current.is_some() && current.as_ref() != before,
+        "Save failed: no new or updated output for {}",
+        path.display()
+    );
+    ensure!(
+        current.is_some_and(|m| m.bytes > 0),
+        "empty output: {}",
+        path.display()
+    );
+    if output::native(path) {
+        output::check_native(path)?;
+    }
+    Ok(())
+}
 
 struct Target {
     path: PathBuf,
-    sequence: bool,
-    before: HashMap<PathBuf, Stamp>,
+    before: Option<Stamp>,
+    stage: Option<tempfile::TempDir>,
+}
+
+struct Product {
+    src: PathBuf,
+    dest: PathBuf,
+    backup: Option<tempfile::NamedTempFile>,
 }
 
 impl Target {
-    fn scan(&self) -> Result<HashMap<PathBuf, Stamp>> {
-        let mut files = HashMap::new();
-        let mut record = |path: PathBuf| -> Result<()> {
-            match path.metadata() {
-                Ok(m) if m.is_file() => {
-                    files.insert(
-                        path,
-                        Stamp {
-                            inode: m.ino(),
-                            bytes: m.len(),
-                            modified: m.modified()?,
-                        },
-                    );
-                }
-                Ok(_) => anyhow::bail!("invalid output file: {}", path.display()),
-                Err(e) if e.kind() == ErrorKind::NotFound => (),
-                Err(e) => return Err(e.into()),
-            }
-            Ok(())
+    fn products(&self, expected: Option<u64>) -> Result<Vec<Product>> {
+        let Some(dir) = &self.stage else {
+            validate(&self.path, self.before.as_ref())?;
+            return Ok(vec![]);
         };
-        record(self.path.clone())?;
-        if self.sequence {
-            let parent = self.path.parent().context("missing output directory")?;
-            let entries = match parent.read_dir() {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(files),
-                Err(e) => return Err(e.into()),
-            };
-            let title = self
-                .path
-                .file_stem()
-                .and_then(|v| v.to_str())
-                .context("invalid output name")?;
-            let (prefix, template) = match title.split_once('{') {
-                Some((p, _)) => (p, true),
-                None => (title.trim_end_matches(|c: char| c.is_ascii_digit()), false),
-            };
-            for entry in entries {
-                let entry = entry?;
-                let path = entry.path();
-                if path.extension() == self.path.extension()
-                    && let Some(suffix) = path
-                        .file_stem()
-                        .and_then(|v| v.to_str())
-                        .and_then(|v| v.strip_prefix(prefix))
-                    && (template
-                        || (!suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())))
-                    && entry.file_type()?.is_file()
-                {
-                    record(path)?;
-                }
-            }
-        }
-        Ok(files)
-    }
-
-    fn changed(&self) -> Result<Vec<PathBuf>> {
-        let mut files = Vec::new();
-        for (p, stamp) in self.scan()? {
-            if self.before.get(&p) != Some(&stamp) {
-                ensure!(stamp.bytes > 0, "empty output: {}", p.display());
-                if output::native(&p) {
-                    output::check_native(&p)?;
-                }
-                files.push(p);
-            }
+        let mut products = Vec::new();
+        for entry in dir.path().read_dir()? {
+            let entry = entry?;
+            let src = entry.path();
+            validate(&src, None)?;
+            let dest = self.path.with_file_name(entry.file_name());
+            stamp(&dest)?;
+            products.push(Product {
+                src,
+                dest,
+                backup: None,
+            });
         }
         ensure!(
-            !files.is_empty(),
-            "Save failed: no new or updated output for {}",
+            !products.is_empty(),
+            "Save failed: no files for {}",
             self.path.display()
         );
-        files.sort();
-        Ok(files)
+        if let Some(n) = expected {
+            ensure!(
+                products.len() as u64 == n,
+                "Incomplete output for {}: expected {n} files, got {}",
+                self.path.display(),
+                products.len()
+            );
+        }
+        products.sort_by(|l, r| l.dest.cmp(&r.dest));
+        Ok(products)
     }
 }
 
+fn distinct(left: &Path, right: &Path) -> Result<()> {
+    let alias = match (stamp(left)?, stamp(right)?) {
+        (Some(l), Some(r)) => (l.dev, l.inode) == (r.dev, r.inode),
+        _ => {
+            left == right
+                || (cfg!(target_os = "macos") && left.as_os_str().eq_ignore_ascii_case(right))
+        }
+    };
+    ensure!(
+        !alias,
+        "Output paths must be distinct: {} and {}",
+        left.display(),
+        right.display()
+    );
+    Ok(())
+}
+
+// All destinations are checked before the first rename. Keep rollback files
+// outside the staging directories so a failed restore can be recovered.
+fn publish(products: &mut [Product]) -> Result<()> {
+    for p in products.iter_mut() {
+        if stamp(&p.dest)?.is_some() {
+            let backup = tempfile::NamedTempFile::new_in(
+                p.dest.parent().context("missing output directory")?,
+            )?;
+            fs::copy(&p.dest, backup.path())?;
+            fs::set_permissions(&p.src, backup.as_file().metadata()?.permissions())?;
+            p.backup = Some(backup);
+        }
+    }
+    for i in 0..products.len() {
+        let p = &products[i];
+        let write = if p.backup.is_some() {
+            fs::rename(&p.src, &p.dest)
+        } else {
+            fs::hard_link(&p.src, &p.dest)
+        };
+        if let Err(e) = write {
+            let mut message = format!("Failed to publish {}: {e}", p.dest.display());
+            for old in products[..i].iter_mut().rev() {
+                if let Some(b) = old.backup.take() {
+                    if let Err(mut e) = b.persist(&old.dest) {
+                        let path = e.file.path().display().to_string();
+                        message.push_str(&format!(
+                            "; failed to restore {}: {}, backup {path}",
+                            old.dest.display(),
+                            e.error
+                        ));
+                        // Even if persistence failed, leave the original contents on disk.
+                        e.file.disable_cleanup(true);
+                    }
+                } else if let Err(err) = fs::remove_file(&old.dest) {
+                    message.push_str(&format!("; failed to remove {}: {err}", old.dest.display()));
+                }
+            }
+            anyhow::bail!(message)
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
 pub struct Writes {
     outputs: Vec<Target>,
     writeback: Option<Target>,
     locks: HashMap<(u64, u64), File>,
 }
-
 impl Writes {
-    fn target(&mut self, path: &str, sequence: bool) -> Result<Target> {
-        let path = Path::new(path);
-        let mut target = Target {
-            path: path.into(),
-            sequence: sequence && !output::native(path),
-            before: HashMap::new(),
-        };
-        // Lock the directory rather than the file inode: the editor may
-        // replace the inode during a save. Never wait while holding a lock.
-        let mut dir = path.parent().context("invalid output path")?;
-        while !dir.try_exists()? {
-            dir = dir.parent().context("missing output directory")?;
-        }
-        let f = File::open(dir)?;
-        let meta = f.metadata()?;
+    fn target(&mut self, path: &Path, staged: bool) -> Result<Target> {
+        let dir = path.parent().context("invalid output path")?;
+        fs::create_dir_all(dir)
+            .with_context(|| format!("invalid output directory: {}", dir.display()))?;
+        let dir = dir.canonicalize()?;
+        let file = File::open(&dir)?;
+        let meta = file.metadata()?;
         ensure!(meta.is_dir(), "invalid output directory: {}", dir.display());
-        if let std::collections::hash_map::Entry::Vacant(entry) =
+        if let std::collections::hash_map::Entry::Vacant(e) =
             self.locks.entry((meta.dev(), meta.ino()))
         {
-            f.try_lock()
+            file.try_lock()
                 .with_context(|| format!("output directory busy: {}", dir.display()))?;
-            entry.insert(f);
+            e.insert(file);
         }
-        target.before = target.scan()?;
-        Ok(target)
+        let path = dir.join(path.file_name().context("invalid output name")?);
+        let before = stamp(&path)?;
+        let stage = staged.then(|| tempfile::tempdir_in(&dir)).transpose()?;
+        Ok(Target {
+            path,
+            before,
+            stage,
+        })
     }
 
-    pub fn begin(name: &str, a: &Value, may_write_back: bool) -> Result<Self> {
-        let mut w = Self {
-            outputs: Vec::new(),
-            writeback: None,
-            locks: HashMap::new(),
-        };
+    pub fn begin(name: &str, a: &mut Value, may_write_back: bool) -> Result<Self> {
+        let mut w = Self::default();
         let fields: &[&str] = match name {
             "export_sprite_sheet" => &["textureFilename", "dataFilename"],
             "import_sprite_sheet" => &["saveAs"],
+            "export" if a["filenameFormat"].is_string() => &["filenameFormat"],
             "save_sprite" | "new_sprite" | "duplicate_sprite" | "export" | "save_palette" => {
                 &["file"]
             }
@@ -149,24 +203,24 @@ impl Writes {
             "select" if a["action"] == "save" => &["file"],
             _ => &[],
         };
-        for k in fields {
-            let field = if name == "export" && a["filenameFormat"].is_string() {
-                "filenameFormat"
-            } else {
-                *k
-            };
+        for &field in fields {
             if let Some(p) = a[field].as_str() {
-                let target = w.target(
-                    p,
-                    matches!(
+                let path = Path::new(p);
+                let staged = matches!(name, "export" | "export_sprite_sheet")
+                    || (matches!(
                         name,
-                        "save_sprite"
-                            | "new_sprite"
-                            | "duplicate_sprite"
-                            | "export"
-                            | "import_sprite_sheet"
-                    ),
-                )?;
+                        "save_sprite" | "new_sprite" | "duplicate_sprite" | "import_sprite_sheet"
+                    ) && !output::native(path));
+                let target = w.target(path, staged)?;
+                if let Some(first) = w.outputs.first() {
+                    distinct(&first.path, &target.path)?;
+                }
+                if let Some(d) = &target.stage {
+                    a["_stage"][field] = json!(
+                        d.path()
+                            .join(target.path.file_name().context("missing output name")?)
+                    );
+                }
                 w.outputs.push(target);
             }
         }
@@ -176,36 +230,101 @@ impl Writes {
             && let Some(p) = a["filename"].as_str().or_else(|| a["sprite"].as_str())
             && Path::new(p).is_absolute()
         {
-            w.writeback = Some(w.target(p, true)?);
+            let path = Path::new(p);
+            let target = w.target(path, !output::native(path))?;
+            if let Some(d) = &target.stage {
+                a["_stage"]["writeback"] = json!(
+                    d.path()
+                        .join(target.path.file_name().context("missing output name")?)
+                );
+            }
+            w.writeback = Some(target);
         }
         Ok(w)
     }
 
     pub fn verify(&self, name: &str, mut response: Value) -> Result<Value> {
+        let expected = response
+            .as_object_mut()
+            .and_then(|o| o.remove("expectedFiles"))
+            .and_then(|v| v.as_u64());
+        let mut products = Vec::new();
         for target in &self.outputs {
-            let files = target.changed()?;
-            if matches!(name, "save_sprite" | "export") {
-                response["result"]["files"] = json!(files);
+            let items = target.products(if name == "export_sprite_sheet" {
+                Some(1)
+            } else {
+                expected
+            })?;
+            if name == "export_sprite_sheet" {
+                ensure!(
+                    items.first().is_some_and(|p| p.dest == target.path),
+                    "Unexpected sheet output for {}",
+                    target.path.display()
+                );
             }
+            if matches!(name, "save_sprite" | "export") {
+                response["result"]["files"] = if target.stage.is_some() {
+                    json!(items.iter().map(|p| &p.dest).collect::<Vec<_>>())
+                } else {
+                    json!([target.path])
+                };
+            }
+            products.extend(items);
         }
         if let Some(saved) = response["saved"].as_array() {
             for p in saved {
                 let path = Path::new(p.as_str().context("invalid saved path")?);
                 if let Some(t) = &self.writeback
-                    && t.path == path
+                    && path.file_name() == t.path.file_name()
+                    && path.parent().context("missing directory")?.canonicalize()?
+                        == t.path.parent().context("missing target directory")?
                 {
-                    t.changed()?;
+                    products.extend(t.products(expected)?);
                 } else {
-                    ensure!(
-                        path.is_file() && path.metadata()?.len() > 0,
-                        "missing saved file: {}",
-                        path.display()
-                    );
+                    validate(path, None)?;
                 }
             }
         }
+        publish(&mut products)?;
         Ok(response)
     }
+}
+
+#[test]
+fn reject_truncated_sequence_before_publication() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("out.png");
+    let first = dir.path().join("out1.png");
+    fs::write(&first, b"original")?;
+    let mut args = json!({"file":file});
+    let writes = Writes::begin("export", &mut args, false)?;
+    let stage = Path::new(args["_stage"]["file"].as_str().unwrap());
+    fs::write(stage.with_file_name("out1.png"), b"new")?;
+    let err = writes
+        .verify("export", json!({"expectedFiles":2}))
+        .unwrap_err();
+    assert!(err.to_string().contains("expected 2 files, got 1"));
+    assert_eq!(fs::read(first)?, b"original");
+    Ok(())
+}
+
+#[test]
+fn failed_publication_restores_old_files_and_removes_new_ones() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut products = ["old", "new", "missing"].map(|name| Product {
+        src: dir.path().join(format!("stage-{name}")),
+        dest: dir.path().join(name),
+        backup: None,
+    });
+    fs::write(&products[0].dest, b"original")?;
+    fs::write(&products[0].src, b"overwrite")?;
+    fs::write(&products[1].src, b"create")?;
+    let err = publish(&mut products).unwrap_err();
+    assert!(err.to_string().contains("Failed to publish"));
+    assert_eq!(fs::read(&products[0].dest)?, b"original");
+    assert!(!products[1].dest.exists());
+    assert!(!products[2].dest.exists());
+    Ok(())
 }
 
 #[test]
@@ -213,7 +332,7 @@ fn verify_write_not_just_presence() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("out.aseprite");
     std::fs::write(&file, b"old")?;
-    let w = Writes::begin("save_sprite", &json!({"file":file}), true)?;
+    let w = Writes::begin("save_sprite", &mut json!({"file":file}), true)?;
     let verify = || w.verify("save_sprite", json!({"result":{"saved":file}}));
     assert!(
         verify()
