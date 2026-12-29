@@ -1,27 +1,37 @@
 // Aseprite can report success even when the filesystem rejected the write.
 // Render sequences and sheets privately, then publish only complete sets.
 use super::*;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     fs::{self, File},
     io::ErrorKind,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
+pub(crate) type Identity = (u64, u128);
+
+#[cfg(unix)]
+pub(crate) fn identity(path: &Path) -> Result<Identity> {
+    let m = path.metadata()?;
+    Ok((m.dev(), m.ino().into()))
+}
+#[cfg(windows)]
+pub(crate) use crate::windows::identity;
+
 #[derive(Clone, PartialEq)]
-struct Stamp {
-    dev: u64,
-    inode: u64,
-    bytes: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
+pub(crate) struct Stamp {
+    pub id: Identity,
+    pub bytes: u64,
+    pub modified: (i64, i64),
+    pub changed: (i64, i64),
 }
 impl Stamp {
     // Lua numbers cannot represent all inode numbers or nanosecond timestamps.
     fn revision(&self) -> String {
         format!(
             "{}:{}:{}:{:?}:{:?}",
-            self.dev, self.inode, self.bytes, self.modified, self.changed
+            self.id.0, self.id.1, self.bytes, self.modified, self.changed
         )
     }
 }
@@ -32,13 +42,16 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
     match path.symlink_metadata() {
         Ok(m) => {
             ensure!(m.is_file(), "invalid output file: {}", path.display());
-            Ok(Some(Stamp {
-                dev: m.dev(),
-                inode: m.ino(),
+            #[cfg(unix)]
+            let stamp = Stamp {
+                id: (m.dev(), m.ino().into()),
                 bytes: m.len(),
                 modified: (m.mtime(), m.mtime_nsec()),
                 changed: (m.ctime(), m.ctime_nsec()),
-            }))
+            };
+            #[cfg(windows)]
+            let stamp = windows::revision(path)?;
+            Ok(Some(stamp))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -139,19 +152,22 @@ fn resolved(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-fn aliases(left: &Path, right: &Path) -> bool {
-    match (left.metadata(), right.metadata()) {
-        (Ok(l), Ok(r)) => (l.dev(), l.ino()) == (r.dev(), r.ino()),
-        _ => {
-            left == right
-                || (cfg!(target_os = "macos") && left.as_os_str().eq_ignore_ascii_case(right))
-        }
+fn aliases(left: &Path, right: &Path) -> Result<bool> {
+    if left.try_exists()? && right.try_exists()? {
+        return Ok(identity(left)? == identity(right)?);
     }
+    #[cfg(windows)]
+    return windows::same_name(&resolved(left), &resolved(right));
+    #[cfg(unix)]
+    Ok(
+        left == right
+            || (cfg!(target_os = "macos") && left.as_os_str().eq_ignore_ascii_case(right)),
+    )
 }
 
 fn distinct(left: &Path, right: &Path) -> Result<()> {
     ensure!(
-        !aliases(left, right),
+        !aliases(left, right)?,
         "Output paths must be distinct: {} and {}",
         left.display(),
         right.display()
@@ -172,6 +188,8 @@ fn publish(products: &mut [Product]) -> Result<()> {
             let backup = tempfile::NamedTempFile::new_in(
                 p.dest.parent().context("missing output directory")?,
             )?;
+            #[cfg(windows)]
+            windows::preserve_acl(&p.dest, &[backup.path(), &p.src])?;
             fs::copy(&p.dest, backup.path())?;
             fs::set_permissions(&p.src, backup.as_file().metadata()?.permissions())?;
             p.backup = Some(backup);
@@ -220,21 +238,29 @@ pub struct Writes {
     sequence: bool,
     source: Option<PathBuf>,
     protected: Vec<PathBuf>,
-    locks: HashMap<(u64, u64), File>,
+    locks: HashMap<Identity, File>,
 }
 impl Writes {
     fn target(&mut self, path: &Path) -> Result<Target> {
+        #[cfg(windows)]
+        windows::check_path(path)?;
         let dir = path.parent().context("invalid output path")?;
         fs::create_dir_all(dir)
             .with_context(|| format!("invalid output directory: {}", dir.display()))?;
         let dir = dir.canonicalize()?;
-        let file = File::open(&dir)?;
-        let meta = file.metadata()?;
-        ensure!(meta.is_dir(), "invalid output directory: {}", dir.display());
-        if let std::collections::hash_map::Entry::Vacant(e) =
-            self.locks.entry((meta.dev(), meta.ino()))
-        {
-            file.try_lock()
+        #[cfg(windows)]
+        let dir = windows::editor_path(&dir)?;
+        ensure!(dir.is_dir(), "invalid output directory: {}", dir.display());
+        if let std::collections::hash_map::Entry::Vacant(e) = self.locks.entry(identity(&dir)?) {
+            #[cfg(unix)]
+            let file = {
+                let file = File::open(&dir)?;
+                file.try_lock()
+                    .with_context(|| format!("output directory busy: {}", dir.display()))?;
+                file
+            };
+            #[cfg(windows)]
+            let file = windows::lock(&dir)
                 .with_context(|| format!("output directory busy: {}", dir.display()))?;
             e.insert(file);
         }
@@ -350,7 +376,7 @@ impl Writes {
                 if let Some(args) = owner {
                     if let Some(dest) = args["file"].as_str().map(Path::new)
                         && dest != path
-                        && aliases(dest, path)
+                        && aliases(dest, path)?
                     {
                         anyhow::bail!("Output aliases an open sprite: {}", dest.display());
                     }
@@ -392,11 +418,13 @@ impl Writes {
         if let Some(source) = &self.source {
             distinct(source, dest)?;
         }
-        ensure!(
-            !self.protected.iter().any(|p| aliases(dest, p)),
-            "Output belongs to an open sprite: {}",
-            dest.display()
-        );
+        for path in &self.protected {
+            ensure!(
+                !aliases(dest, path)?,
+                "Output belongs to an open sprite: {}",
+                dest.display()
+            );
+        }
         Ok(())
     }
 
@@ -497,7 +525,17 @@ fn reject_late_source_alias_for_single_exports() -> Result<()> {
 fn protect_moved_tab_through_directory_alias() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let link = dir.path().join("link");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(dir.path(), &link)?;
+    #[cfg(windows)]
+    {
+        // Junctions need no developer mode or symlink privilege.
+        let status = std::process::Command::new("cmd.exe")
+            .current_dir(dir.path())
+            .args(["/D", "/C", "mklink", "/J", "link", "."])
+            .status()?;
+        ensure!(status.success(), "creating junction failed");
+    }
     let tabs = json!([{"filename":dir.path().join("moved.png")}]);
     let err = Writes::check_new_outputs(&tabs, &[&link.join("moved.png")]).unwrap_err();
     assert!(err.to_string().contains("open sprite"));
@@ -609,6 +647,10 @@ fn reject_changes_during_render() -> Result<()> {
         let file = dir.path().join("art.png");
         if exists {
             fs::write(&file, b"original")?;
+            File::options()
+                .write(true)
+                .open(&file)?
+                .set_modified(std::time::UNIX_EPOCH)?;
         }
         let mut args = json!({"sprite":file});
         let w = Writes::begin("draw", &mut args, false, false)?;

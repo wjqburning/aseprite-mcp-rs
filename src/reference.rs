@@ -1,4 +1,18 @@
 use super::*;
+#[test]
+fn portable_command_topics() -> Result<()> {
+    let (topic, _) = DOCS
+        .iter()
+        .find(|(key, _)| key.starts_with("command/"))
+        .unwrap();
+    assert!(DOCS.iter().all(|(key, _)| !key.contains('\\')));
+    lookup("api_docs", &json!({"topic":topic}))?;
+    lookup(
+        "api_docs",
+        &json!({"topic":topic.trim_start_matches("command/")}),
+    )?;
+    Ok(())
+}
 const DOCS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/docs.rs"));
 pub fn lookup(name: &str, args: &Value) -> Result<Reply> {
     match name {

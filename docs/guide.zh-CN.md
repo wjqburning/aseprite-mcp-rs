@@ -24,6 +24,8 @@ Rust 负责 stdio、参数校验、批处理、实时连接和图片预览，Lua
 
 ## 环境变量
 
+Windows 下会依次查找 Program Files 中的 Aseprite 和默认 Steam 目录，再检查 `PATH`。桥接扩展默认安装到 `%APPDATA%/Aseprite/extensions/aseprite-mcp-bridge`。安装时会创建仅当前用户可访问的目录。桥接会拒绝继承权限、共享权限和目录联接。重新安装前，请将不兼容的旧扩展备份到扩展目录之外。
+
 | 变量 | 默认值和用途 |
 | --- | --- |
 | `ASEPRITE_PATH` | Aseprite 可执行文件路径。未指定时，macOS 下会检查系统及用户的应用程序目录、Steam 默认安装目录，也会在 `PATH` 中查找 `aseprite`。 |

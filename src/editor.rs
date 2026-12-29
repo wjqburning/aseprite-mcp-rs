@@ -1,9 +1,10 @@
 use super::*;
 use crate::bridge::Bridge;
+#[cfg(unix)]
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::{
     env, fs,
     io::ErrorKind,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -32,12 +33,18 @@ fn setting(key: &str, def: u64, min: u64, max: u64) -> Result<u64> {
     Ok(n)
 }
 fn executable(home: &Path) -> Option<PathBuf> {
-    let mut candidates=match env::var_os("ASEPRITE_PATH").filter(|s|!s.is_empty()){
-        Some(s)=>vec![PathBuf::from(s)],
-        None=>vec![PathBuf::from("/Applications/Aseprite.app/Contents/MacOS/aseprite"),
+    let mut candidates = match env::var_os("ASEPRITE_PATH").filter(|s| !s.is_empty()) {
+        Some(s) => vec![PathBuf::from(s)],
+        #[cfg(windows)]
+        None => windows::candidates(home),
+        #[cfg(unix)]
+        None => vec![
+            PathBuf::from("/Applications/Aseprite.app/Contents/MacOS/aseprite"),
             home.join("Applications/Aseprite.app/Contents/MacOS/aseprite"),
-            home.join("Library/Application Support/Steam/steamapps/common/Aseprite/Aseprite.app/Contents/MacOS/aseprite"),
-            PathBuf::from("aseprite")]
+            home.join("Library/Application Support/Steam/steamapps/common/Aseprite")
+                .join("Aseprite.app/Contents/MacOS/aseprite"),
+            PathBuf::from("aseprite"),
+        ],
     };
     if candidates.last()?.components().count() == 1 {
         let name = candidates.pop()?;
@@ -47,12 +54,24 @@ fn executable(home: &Path) -> Option<PathBuf> {
                 .map(|p| p.join(&name)),
         );
     }
+    #[cfg(windows)]
+    for p in &mut candidates {
+        if p.extension().is_none() {
+            p.set_extension("exe");
+        }
+    }
     candidates
         .into_iter()
         .find(|p| {
-            p.is_file()
-                && p.metadata()
-                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+            #[cfg(unix)]
+            let executable = p
+                .metadata()
+                .is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+            #[cfg(windows)]
+            let executable = p
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+            p.is_file() && executable
         })
         .and_then(|p| std::path::absolute(p).ok())
 }
@@ -97,7 +116,13 @@ impl Editor {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                if cfg!(target_os = "macos") {
+                if cfg!(windows) {
+                    env::var_os("APPDATA")
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| home.join("AppData/Roaming"))
+                        .join("Aseprite")
+                } else if cfg!(target_os = "macos") {
                     home.join("Library/Application Support/Aseprite")
                 } else {
                     env::var_os("XDG_CONFIG_HOME")
@@ -425,7 +450,10 @@ impl Editor {
         limit: Duration,
         response: Option<&Path>,
     ) -> Result<Value> {
-        let mut child = Command::new(self.exe.as_ref().context(MISSING)?)
+        let mut command = Command::new(self.exe.as_ref().context(MISSING)?);
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        let mut child = command
             .current_dir(&self.work)
             .arg("-b")
             .args(args)
@@ -479,6 +507,9 @@ impl Editor {
         if let Some(file) = a["file"].as_str() {
             cmd.arg(file);
         }
+        #[cfg(windows)]
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+        #[cfg(unix)]
         // SAFETY: setsid is async-signal-safe and separates the GUI from the MCP process group.
         unsafe {
             cmd.as_std_mut().pre_exec(|| {
@@ -584,6 +615,8 @@ fn installed(dir: &Path) -> bool {
 }
 fn install(dir: &Path) -> Result<()> {
     if installed(dir) {
+        #[cfg(windows)]
+        windows::check_directory(dir)?;
         return Ok(());
     }
     match dir.symlink_metadata() {
@@ -597,12 +630,17 @@ fn install(dir: &Path) -> Result<()> {
     let parent = dir.parent().context("invalid extension path")?;
     fs::create_dir_all(parent)?;
     let stage = tempfile::tempdir_in(parent)?;
+    #[cfg(windows)]
+    windows::make_private(stage.path())?;
     for (file, body) in EXTENSION {
         let path = stage.path().join(file);
         fs::write(&path, body)?;
+        #[cfg(unix)]
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     fs::rename(stage.path(), dir)?;
+    #[cfg(windows)]
+    windows::check_directory(dir)?;
     Ok(())
 }
 

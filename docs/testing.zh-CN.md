@@ -15,6 +15,10 @@
 
 ## Rust 检查
 
+推送到 `main`、`feature/**` 或提交拉取请求时，CI 只跑 Linux 和 Windows x64。手动运行和正式发布时再加上两种 Mac 架构。CI 使用原生测试进程模拟异常退出，模拟通过认证的 WebSocket 客户端，并从解压后的包运行服务。真实编辑器单独验证。Windows CI 不启动 Aseprite 图形界面。
+
+Windows 下可使用 Git Bash，并将 Python 测试命令的 `python3` 换成 `python`。完整编辑器测试会创建符号链接，请在具有相应权限的本地 NTFS 目录中运行。
+
 在仓库根目录执行以下命令。最后一条命令还需安装 Aseprite。
 
 ```sh

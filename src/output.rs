@@ -4,11 +4,22 @@ use serde::Deserialize;
 use std::{
     fs,
     io::Read,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+use crate::windows::make_private;
+#[cfg(unix)]
+fn make_private(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(fs::set_permissions(
+        path,
+        fs::Permissions::from_mode(0o600),
+    )?)
+}
 fn new_file(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    windows::check_path(path)?;
     match path.symlink_metadata() {
         Ok(_) => anyhow::bail!("file already exists: {}", path.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -74,7 +85,7 @@ impl Editor {
         if let Some(dest) = out {
             check_native(&stage)?;
             self.check_new_outputs(mode, &[&dest]).await?;
-            fs::set_permissions(&stage, fs::Permissions::from_mode(0o600))?;
+            make_private(&stage)?;
             fs::hard_link(&stage, &dest)?;
             meta["savedTo"] = json!(dest);
         }
@@ -249,13 +260,14 @@ impl Tracks {
 // export, and undo the PNG link only if it still points to our staged file.
 fn publish(png: &Path, data: &Path, file: &Path, desc: &Path) -> Result<()> {
     for p in [png, data] {
-        fs::set_permissions(p, fs::Permissions::from_mode(0o600))?;
+        make_private(p)?;
     }
-    let orig = fs::metadata(png)?;
+    let orig = writes::identity(png)?;
     fs::hard_link(png, file)?;
     if let Err(err) = fs::hard_link(data, desc) {
         if let Ok(m) = file.symlink_metadata()
-            && (m.dev(), m.ino()) == (orig.dev(), orig.ino())
+            && m.is_file()
+            && writes::identity(file)? == orig
         {
             fs::remove_file(file)
                 .with_context(|| format!("failed to roll back PNG after {err}"))?;

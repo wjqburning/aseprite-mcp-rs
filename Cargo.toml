@@ -17,7 +17,6 @@ gif = "0.14"
 getrandom = { version = "0.4", features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 jsonschema = { version = "0.67", default-features = false }
-libc = "0.2"
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,6 +25,19 @@ tokio = { version = "1", features = ["macros","net","process","rt-multi-thread",
 tokio-tungstenite = "0.28"
 yaml_serde = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Globalization", "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemServices",
+] }
+
 [profile.release]
 strip = true
 opt-level = "s"
+
+[[example]]
+name = "test-editor"
+path = "tests/fixtures/editor.rs"

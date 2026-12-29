@@ -15,6 +15,10 @@ Regression tests cover failed saves, concurrent writers, source preservation, re
 
 ## Rust checks
 
+Pushes to `main` and `feature/**` and pull requests run on Linux and Windows x64. Manual runs and published releases add both Mac architectures. CI builds a native test child for process failures, simulates an authenticated WebSocket peer and tests the server from its extracted archive. Real editor checks are separate. Windows CI does not run the Aseprite GUI.
+
+On Windows, use Git Bash with `python` in place of `python3` for the Python checks. The full editor suite creates symbolic links and needs permission to do so. Run it from a local NTFS directory.
+
 Run these checks from the repository root. The final command requires an installed copy of Aseprite.
 
 ```sh

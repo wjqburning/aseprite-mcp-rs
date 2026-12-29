@@ -1,76 +1,36 @@
 """Exercise the real MCP transport and process supervisor with deterministic child failures."""
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from acceptance import SERVER, TIMEOUTS, RPC_MARGIN, read_rpc_line, session
+from acceptance import ROOT, SERVER, TIMEOUTS, RPC_MARGIN, read_rpc_line, session
 
-# No AppKit timing dependency. Simulate the runner's atomic reply publication,
-# including the case where an apparently valid response precedes a failed exit.
-EDITOR = r'''#!/usr/bin/env python3
-import json
-import os
-from pathlib import Path
-import subprocess
-import sys
-import time
 
-mode = Path("scenario").read_text()
-with Path("children").open("a") as f:
-    print(os.getpid(), file=f)
-assert sys.argv[1] == "-b"
-if "--script" not in sys.argv:
-    if mode == "profile":
-        assert os.environ["ASEPRITE_USER_FOLDER"] == os.environ["ASEPRITE_USER_DIR"]
-        print(os.environ["ASEPRITE_USER_FOLDER"])
-        sys.exit(0)
-    if mode == "cli_hang":
-        time.sleep(15)
-    if mode == "cli_slow":
-        time.sleep(1)
-    if mode == "cli_long":
-        time.sleep(3.4)
-    print("cli")
-    sys.exit(0)
-params = dict(v.split("=", 1) for v in sys.argv if "=" in v)
-args = json.loads(Path(params["request"]).read_text())["args"]
-reply = Path(params["response"])
-part = Path(str(reply) + ".part")
-if "_stage" in args:
-    Path(args["_stage"]["file"]).write_bytes(b"replacement")
-part.write_text('{"ok":true,"result":42}')
-if mode == "missing":
-    sys.exit(0)
-if mode == "partial":
-    time.sleep(15)
-if mode == "overflow":
-    sys.stdout.buffer.write(b"x" * ((4 << 20) + 1))
-    sys.stdout.flush()
-    time.sleep(15)
-if mode == "slow_write":
-    time.sleep(float(os.environ["SLOW_WRITE"]))
-if mode == "bad_json":
-    part.write_text("{")
-if mode == "lua_error":
-    part.write_text('{"ok":false,"error":"script failed"}')
-if mode == "flood":
-    for stream in (sys.stderr, sys.stdout):
-        stream.write("x" * 262144)
-        stream.flush()
-part.rename(reply)
-if mode == "hang":
-    os.close(1)
-    os.close(2)
-    time.sleep(15)
-if mode == "failed":
-    print("exit failure", file=sys.stderr)
-    sys.exit(7)
-if mode == "pipe":
-    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"])
-'''
+def exited(pid):
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+    # os.kill(pid, 0) would terminate a running child on Windows.
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.OpenProcess.restype = wintypes.HANDLE
+    handle = api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        if ctypes.get_last_error() == 87:  # No process with this ID.
+            return True
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return api.WaitForSingleObject(wintypes.HANDLE(handle), 0) == 0
+    finally:
+        api.CloseHandle(wintypes.HANDLE(handle))
 
 
 class ClientDeadline(unittest.TestCase):
@@ -89,20 +49,23 @@ class ClientDeadline(unittest.TestCase):
 
 
 class BatchProcess(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        subprocess.run(["cargo", "build", "--locked", "--release", "--example", "test-editor"],
+                       cwd=ROOT, check=True)
+        cls.exe = SERVER.parent / "examples" / ("test-editor" + SERVER.suffix)
+
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(prefix="MCP 测试 ")
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name).resolve()
-        self.exe = self.folder / "editor"
-        self.exe.write_text(EDITOR)
-        self.exe.chmod(0o700)
         self.grace = TIMEOUTS["exit_ms"] / 1000
 
     def server(self, limit=8000):
         return session(SERVER, self.folder, False, {
             "ASEPRITE_PATH": str(self.exe),
             "ASEPRITE_MCP_BATCH_TIMEOUT_MS": str(limit),
-            "SLOW_WRITE": str(self.grace + 0.3),
+            "SLOW_WRITE_MS": str(TIMEOUTS["exit_ms"] + 300),
         })
 
     def call(self, c, mode, tool="run_lua", **args):
@@ -116,8 +79,7 @@ class BatchProcess(unittest.TestCase):
         finally:
             children = log.read_text().splitlines()
             self.assertEqual(len(children), len(before) + 1, "unexpected retry")
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(children[-1]), 0)  # Exited and reaped before the RPC returned.
+            self.assertTrue(exited(int(children[-1])), "process still running after RPC returned")
 
     def test_batch_profiles_are_private_and_removed(self):
         with patch.dict(os.environ, ASEPRITE_USER_DIR="/unused", ASEPRITE_USER_FOLDER="/unused"):

@@ -13,9 +13,34 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER = ROOT / "target" / "release" / "aseprite-mcp-rs"
+SERVER = ROOT / "target" / "release" / ("aseprite-mcp-rs.exe" if os.name == "nt" else "aseprite-mcp-rs")
 TIMEOUTS = json.loads((ROOT / "data" / "timeouts.json").read_text())
 RPC_MARGIN = 10  # Allow the server to reap its child and report the actual error.
+
+
+def readable(stream, remaining):
+    if os.name != "nt":
+        return bool(select.select([stream], [], [], remaining)[0])
+    # Windows select() supports sockets only. Never start a blocking pipe read
+    # until the kernel confirms data or EOF, even for a partial JSON message.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+    available = wintypes.DWORD()
+    end = time.monotonic() + remaining
+    while True:
+        if not api.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
+            if ctypes.get_last_error() == 109:  # ERROR_BROKEN_PIPE
+                return True
+            raise ctypes.WinError(ctypes.get_last_error())
+        if available.value:
+            return True
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.005, remaining))
 
 
 def read_rpc_line(stream, pending, deadline):
@@ -28,7 +53,7 @@ def read_rpc_line(stream, pending, deadline):
             line = pending[:end]
             del pending[:end + 1]
             return line
-        if not select.select([stream], [], [], remaining)[0]:
+        if not readable(stream, remaining):
             break
         chunk = os.read(stream.fileno(), 65536)
         if not chunk:

@@ -17,7 +17,7 @@ The Rust server bundles **42 tools** and **6 agent skills** in one executable. I
 
 ## Quick start
 
-**1. Install** a [package for your platform](docs/clients.md#platforms) when available, or build with stable Rust and Cargo.
+**1. Install** a [package for your platform](docs/clients.md#platforms) when available, or build with stable Rust and Cargo. [Windows x64](docs/clients.md#windows-x64) uses a native `.exe` built with MSVC.
 
 ```sh
 git clone https://github.com/wjqburning/aseprite-mcp-rs.git

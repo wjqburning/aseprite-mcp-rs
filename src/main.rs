@@ -5,6 +5,8 @@ mod frames;
 mod output;
 mod reference;
 mod skills;
+#[cfg(windows)]
+mod windows;
 mod writes;
 
 use anyhow::{Context, Result, ensure};
@@ -298,7 +300,10 @@ async fn run() -> Result<()> {
         skills: skills::Skills::new()?,
         editor: Mutex::new(Editor::new().await?),
     };
+    #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(windows)]
+    let mut term = tokio::signal::windows::ctrl_break()?;
     let run = async {
         let svc = server.serve(rmcp::transport::stdio()).await?;
         svc.waiting().await?;

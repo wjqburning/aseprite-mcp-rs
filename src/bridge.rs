@@ -121,9 +121,8 @@ async fn read(ws: &mut Socket) -> Result<String> {
         }
     }
 }
-// Each peer proves access to the same private extension directory. Never send
-// runtime code or document requests until both one-use proofs are checked.
-async fn authenticate(ws: &mut Socket, extension: &Path) -> Result<()> {
+#[cfg(unix)]
+fn check_directory(extension: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let dir = extension.symlink_metadata()?;
     // SAFETY: geteuid reads the calling process identity and takes no pointers.
@@ -132,6 +131,15 @@ async fn authenticate(ws: &mut Socket, extension: &Path) -> Result<()> {
         dir.is_dir() && dir.mode() & 0o022 == 0 && dir.uid() == uid,
         "unsafe bridge directory"
     );
+    Ok(())
+}
+#[cfg(windows)]
+use crate::windows::check_directory;
+
+// Each peer proves access to the same private extension directory. Never send
+// runtime code or document requests until both one-use proofs are checked.
+async fn authenticate(ws: &mut Socket, extension: &Path) -> Result<()> {
+    check_directory(extension)?;
     let mut ticket = tempfile::Builder::new()
         .prefix(".mcp-auth-")
         .rand_bytes(20)
@@ -253,6 +261,8 @@ async fn live_protocol() -> Result<()> {
         .local_addr()?
         .port();
     let root = tempfile::tempdir()?;
+    #[cfg(windows)]
+    windows::make_private(root.path())?;
     let b = Bridge::new(port, root.path().to_owned()).await;
     let url = format!("ws://127.0.0.1:{port}");
     let request = |origin: &str| -> Result<_> {

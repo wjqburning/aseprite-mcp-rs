@@ -24,6 +24,8 @@ For live editing, call `prepare_editor` (`kind=install_bridge`) and start Asepri
 
 ## Environment variables
 
+On Windows, the server searches the Aseprite and default Steam folders under Program Files, then `PATH`. The bridge defaults to `%APPDATA%/Aseprite/extensions/aseprite-mcp-bridge`. The installer creates a private directory for the current user. The bridge rejects inherited or shared permissions and directory junctions. Back up an existing incompatible extension outside the extensions folder before reinstalling.
+
 | Variable | Default and behavior |
 | --- | --- |
 | `ASEPRITE_PATH` | Path to the Aseprite executable. On macOS the server checks the system and user Applications folders and the default Steam installation. It also looks for `aseprite` on `PATH`. |

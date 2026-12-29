@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
   pull_request:
   workflow_dispatch:
   release:
@@ -13,25 +13,37 @@ permissions:
 
 jobs:
   build:
-    name: Test and package (${{ matrix.target }})
+    name: Test and package (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: '1'
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - runner: macos-15
-            target: aarch64-apple-darwin
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
+        runner: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
+        full:
+          - ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'release' }}
+        exclude:
+          - {runner: macos-15, full: false}
+          - {runner: macos-15-intel, full: false}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Select stable Rust
         run: |
+          case "${{ matrix.runner }}" in
+            ubuntu-24.04) target=x86_64-unknown-linux-gnu ;;
+            windows-2025) target=x86_64-pc-windows-msvc ;;
+            macos-15) target=aarch64-apple-darwin ;;
+            macos-15-intel) target=x86_64-apple-darwin ;;
+            *) exit 1 ;;
+          esac
+          echo "TARGET=$target" >> "$GITHUB_ENV"
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
       - name: Check formatting and lint
@@ -42,15 +54,18 @@ jobs:
         run: |
           cargo test --locked
           cargo build --locked --release
-          python3 -B tests/batch_process.py
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -B tests/batch_process.py
+          else
+            python3 -B tests/batch_process.py
+          fi
       - name: Package and test the extracted server
         env:
-          TARGET: ${{ matrix.target }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: package-${{ matrix.target }}
+          name: package-${{ env.TARGET }}
           path: target/packages/*
           if-no-files-found: error
           retention-days: 7
@@ -75,4 +90,11 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           sha256sum -c -- *.sha256
-          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -- *.tar.gz *.sha256
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
+            extension=tar.gz
+            if [[ "$target" == *windows* ]]; then extension=zip; fi
+            archive="aseprite-mcp-rs-$RELEASE_TAG-$target.$extension"
+            test -s "$archive" && test -s "$archive.sha256" || exit 1
+            assets+=("$archive" "$archive.sha256")
+          done
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -- "${assets[@]}"

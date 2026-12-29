@@ -61,6 +61,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "windows-sys",
  "yaml_serde",
 ]
 

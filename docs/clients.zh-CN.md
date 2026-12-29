@@ -9,9 +9,9 @@
 | macOS，Apple 芯片 | `aarch64-apple-darwin` | 使用 Aseprite 1.3.18.7 验证过批处理和实时编辑 |
 | macOS，Intel 芯片 | `x86_64-apple-darwin` | CI 编译和测试服务，未运行 Aseprite |
 | Linux，x86-64 | `x86_64-unknown-linux-gnu` | CI 使用 Ubuntu 24.04 和 glibc，未运行 Aseprite |
-| Windows 原生 | — | 暂不支持，进程和文件操作依赖 Unix 接口 |
+| Windows，x64 | `x86_64-pc-windows-msvc` | 原生 CI 使用模拟编辑器和桥接客户端测试 |
 
-请单独安装 Aseprite。若 [Release](https://github.com/wjqburning/aseprite-mcp-rs/releases) 提供预编译包，将对应的 `.tar.gz` 和 `.tar.gz.sha256` 下载到空目录，用实际文件名替换下方示例。v0.7.9 及更早版本只提供源码，请参考[构建步骤](../README.zh-CN.md#快速上手)。
+请单独安装 Aseprite。v0.7.9 及更早版本只提供源码，Windows 支持从该标签之后的 `main` 分支开始。[Release](https://github.com/wjqburning/aseprite-mcp-rs/releases) 尚未提供对应程序时，请参考[构建步骤](../README.zh-CN.md#快速上手)。有预编译包后，请同时下载压缩包和对应的 `.sha256` 文件，用实际文件名替换示例。macOS 和 Linux 可用以下命令。
 
 ```sh
 archive=aseprite-mcp-rs-vX.Y.Z-aarch64-apple-darwin.tar.gz
@@ -19,6 +19,19 @@ shasum -a 256 -c "$archive.sha256" && tar -xzf "$archive"
 ```
 
 将解压后的目录放在固定位置。把下文的 `/absolute/path/to/aseprite-mcp-rs` 替换为包内**可执行文件**的绝对路径。自行编译时使用 `target/release/aseprite-mcp-rs` 的绝对路径。每个客户端只配置一次，合并条目时保留原有服务。
+
+## Windows x64
+
+从源码编译需要稳定版 Rust 的 MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。将客户端直接指向 `target/release/aseprite-mcp-rs.exe`。使用预编译包时，在 PowerShell 中校验并解压 ZIP。
+
+```powershell
+$archive = "aseprite-mcp-rs-vX.Y.Z-x86_64-pc-windows-msvc.zip"
+$expected = ((Get-Content -Raw "$archive.sha256") -split '\s+')[0]
+if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 mismatch" }
+Expand-Archive -LiteralPath $archive -DestinationPath .\tools
+```
+
+在 JSON 和 TOML 中可使用 `C:/Tools/aseprite-mcp-rs.exe` 这样的绝对路径。工程和桥接目录请使用本地 NTFS 分区。服务依赖文件 ID、硬链接、访问控制列表和输出目录中的临时锁文件 `.aseprite-mcp.lock`。不支持网络共享和设备路径。若自动查找失败，将 `ASEPRITE_PATH` 指向实际的 `Aseprite.exe`。
 
 ## Codex
 

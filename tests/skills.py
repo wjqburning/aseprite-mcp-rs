@@ -13,7 +13,7 @@ def check_catalog(c, lazy):
     caps = c.info["capabilities"]
     assert "resources" in caps and "tools" in caps
     assert caps["extensions"]["io.modelcontextprotocol/skills"] == {}
-    definitions = json.loads((ROOT / "tools.json").read_text())
+    definitions = json.loads((ROOT / "tools.json").read_text(encoding="utf-8"))
     expected = {t["name"] for t in definitions}
     assert len(expected) == 42
     assert set(c.catalog) == expected | ({"mcp_lazy_lifetime"} if lazy else set())

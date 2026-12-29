@@ -12,6 +12,8 @@ fn main() {
         files.sort();
         for file in files {
             let topic = file.strip_prefix(&root).unwrap().with_extension("");
+            // MCP topic names always use '/', including binaries built on Windows.
+            let topic = topic.to_str().unwrap().replace('\\', "/");
             entries.push_str(&format!("({:?},include_str!({:?})),", topic, file));
         }
     }

@@ -17,7 +17,7 @@ Rust 服务将 **42 个工具** 和 **6 个 Agent 技能** 打包为一个可执
 
 ## 快速上手
 
-**1. 安装服务**。先查看[平台支持和预编译包](docs/clients.zh-CN.md#平台支持)。没有对应安装包时，可在支持的平台上使用稳定版 Rust 和 Cargo 编译。
+**1. 安装服务**。先查看[平台支持和预编译包](docs/clients.zh-CN.md#平台支持)。没有对应安装包时，可使用稳定版 Rust 和 Cargo 编译。[Windows x64](docs/clients.zh-CN.md#windows-x64) 使用 MSVC 编译的原生 `.exe`。
 
 ```sh
 git clone https://github.com/wjqburning/aseprite-mcp-rs.git
