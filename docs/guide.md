@@ -1,0 +1,112 @@
+# Setup and editing guide
+
+[Home](../README.md) · [Examples](examples.md) · [Tests](testing.md) · [简体中文](guide.zh-CN.md)
+
+Rust handles stdio, argument validation, batch jobs, the live connection, and image previews. Lua runs drawing operations inside Aseprite. One executable bundles the tool definitions, scripts, bridge extension, and API reference. Existing files keep their anchor and event data because the document property keys are unchanged.
+
+## Batch and live editing
+
+| `backend` | When to use it | What happens |
+| --- | --- | --- |
+| `batch` | Edit a file by path | Each call starts a headless editor. Edits save by default. Tools that accept `save` can take `false`. Selections, undo history, and UI state end with the call. |
+| `live` | Edit an open document, including unsaved changes | Requires a connected Aseprite MCP Bridge. Use this mode when the call must reach the open canvas. |
+| `auto` (default) | Use whichever backend is available | Prefers a connected editor and otherwise runs in batch mode. |
+
+For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
+
+**Upgrading to 0.7.9.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+
+**Optional mcp-lazy launcher.** Use `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`. Before replacing an older installation, check which client and session own the bridge port. Only one server can listen on a given port.
+
+**Use trusted clients only.** The server can run Lua and editor commands, access local files, and use the clipboard. The working directory provides no sandbox. Before loading code, the loopback bridge checks the host and origin and exchanges one-time proofs through a private file in the extension directory. The directory must belong to you and deny group and other writes. Processes with access to your account remain trusted. For file-only work, set `ASEPRITE_MCP_PORT=0`.
+
+## Environment variables
+
+| Variable | Default and behavior |
+| --- | --- |
+| `ASEPRITE_PATH` | Path to the Aseprite executable. On macOS the server checks the system and user Applications folders and the default Steam installation. It also looks for `aseprite` on `PATH`. |
+| `ASEPRITE_MCP_PORT` | `41234` on `127.0.0.1` only. Set `0` to disable the bridge. A custom port must match the extension. Batch mode still works if the port is busy. |
+| `ASEPRITE_MCP_WORKDIR` | Base directory for relative paths. Defaults to the server's current directory. |
+| `ASEPRITE_USER_DIR` | Aseprite user directory where the server installs the extension. |
+| `ASEPRITE_MCP_BATCH_TIMEOUT_MS` | `120000` ms per batch process, including shutdown. |
+| `ASEPRITE_MCP_LIVE_TIMEOUT_MS` | `55000` ms for live calls. |
+
+### Timeouts
+
+Once the bundled Lua runner closes and publishes its reply, the server allows up to 2 seconds for shutdown within the original deadline. A timeout identifies the phase and fails the request. The server reaps the child and discards staged files without replaying the edit. Check files and the canvas before retrying, especially for direct writes from custom scripts or CLI commands.
+
+Raw `run_cli` commands have no script completion signal. The exact argument lists `[]`, `["--version"]` and `["--help"]` default to 3 seconds, capped by the batch limit. All other argument lists use the batch limit. An explicit `timeoutSeconds` (1–600 seconds) overrides both defaults.
+
+## Agent skills
+
+The server bundles six workflows. Each skill guides a sequence of calls and adds no tools or permissions.
+
+| Skill | When to use it |
+| --- | --- |
+| [aseprite-workspace](../skills/aseprite-workspace/SKILL.md) | Choose a live tab or disk file, take a snapshot, or restore to a new file. |
+| [aseprite-drawing](../skills/aseprite-drawing/SKILL.md) | Edit pixels, shapes, selections, and outlines on the intended layer and frame. |
+| [aseprite-animation](../skills/aseprite-animation/SKILL.md) | Tween frames, mirror tags, or place anchors and events. |
+| [aseprite-palette](../skills/aseprite-palette/SKILL.md) | Extract, organize, and remap colors, including indexed palettes. |
+| [aseprite-inspection](../skills/aseprite-inspection/SKILL.md) | Check foot sliding, timing, loop seams, and frame differences without editing. |
+| [aseprite-export](../skills/aseprite-export/SKILL.md) | Deliver PNGs, GIFs, sprite sheets, or Unreal Paper2D atlases. |
+
+**Native discovery.** Clients that support [Skills over MCP](https://skills.extensions.modelcontextprotocol.io/) can discover `io.modelcontextprotocol/skills`, call `skills/list` or `skills/get`, then use `resources/read` for the Markdown. For example, pass `{"uri":"skill://aseprite-inspection/SKILL.md"}` to both `skills/get` and `resources/read`. The former returns metadata and a file manifest with byte size and SHA-256 digest. The latter returns the file contents. The same files appear in `resources/list`. Only bundled URIs are readable.
+
+**Local discovery.** If your client reads local skills, copy or symlink the six `skills/aseprite-*` folders from the matching release into its skills directory (for example, `~/.agents/skills/` for Codex). Keep the MCP server configured. Choose one discovery method per client to avoid duplicate entries. In a new Codex session try “Use $aseprite-inspection to check the walk loop for foot drift without editing the file.”
+
+## Tool arguments and migration
+
+The 89 operations now share **42 public tools**. Update scripts, permission lists and local skills together, then refresh the client’s tool list. The [migration table](../MIGRATION.md) maps every previous name.
+
+Grouped tools take an `operation` object containing `kind` and the fields for that kind. Keep shared `backend`, `sprite` and `save` at the top level where declared. Standalone tools keep flat arguments. For example, call `draw` with `operation.kind="pixels"`. Inside `apply_batch`, use `tool="draw.pixels"` and put the pixel data in `args`.
+
+Read and write paths are separate. For example, `preview` returns an inline image and `export_assets` writes a GIF. Scripts, menu commands and raw CLI calls each have a separate permission boundary.
+
+Public tool names use lowercase `snake_case` with the action first, as in `create_sprite` and `inspect_sprite`. The short forms are `draw`, `preview` and `undo_redo`. Within a group, omit words the tool already supplies. For example, use `edit_layers` with `kind=add` and `draw` with `kind=pixels`.
+
+## Saving and exporting
+
+**Saving files.** The server verifies on-disk changes before reporting a save or closing a tab with `save=true`. Save new tabs to a named file first. Cooperating servers lock the output directory during writes and batch edits. If it is busy, wait for the other operation to finish and recheck the file. Manual edits, raw scripts and other programs can still write independently.
+
+The server stages images, sprite sheets, palettes, selection masks and clipboard images in temporary directories. Export paths must differ from the source and from documents open in the connected editor. This includes hard links and each numbered output. GIF, Paper2D and snapshot exports require new files. Other exports may replace unrelated files. The server checks destinations before replacing files and attempts to restore previous files if publication fails. A crash can still interrupt a multi-file write. Use distinct files for the sheet image and JSON. For `filenameFormat`, keep the directory fixed and put frame placeholders in the filename. Batch sheet imports require `saveAs`.
+
+Live saves render a copy first. Only after publication does Aseprite mark the document saved, using a second private save. This requires extra temporary space. If the document changes between these steps, the server reports that the files were written and leaves the newer edits unsaved.
+
+- Save editable artwork as `.aseprite` or `.ase`. Plain single-frame PNGs with one visible, opaque layer still support pixel edits. If a save would flatten layers or discard editable data, save to a new native file. To flatten intentionally, use `export_assets` or `save_sprite` with `copy=true` and a different path. A failed `close_sprite(save=true)` leaves the document open.
+- While the bridge is connected, batch writes cannot replace an open document. Offline batch processes cannot see editor tabs. Live saves check the disk version recorded when MCP opened or last saved the file. If that version is unknown (for example, a tab opened manually), changed or missing, save to a new `.aseprite` path and compare both versions. These checks use file identity, size and timestamps. They do not lock out other applications.
+- Renaming a tab keeps the original disk version check until a successful save. Live exports and cross-document copies close only temporary, unchanged inputs.
+- Document saves and automatic batch writebacks must produce one file at the requested path. For numbered PNGs, use `export_assets` or `save_sprite` with `copy=true`. Read `files` for the actual paths. Live saves, copies and exports check for conflicts with open tabs, including numbered outputs.
+
+### Sprite sheets and previews
+
+- Sheet filters must resolve uniquely. Selecting a group preserves hidden children. Select a hidden child explicitly to include it.
+- Sheet import reads the saved image into a separate document. Save any edits you want included first. A failed creation closes its own temporary tab. A failed metadata edit keeps the previous filename.
+
+PNG previews render only the requested crop. The rendered region is limited to 16 megapixels and 65,535 pixels per side. `maxSize` caps the longest side of the returned image, including when downscaling.
+
+## Editing safeguards
+
+**Editing scope.** Live inspections restore the active tab, layer and frame even on failure. Use a unique layer path or index if names repeat. Drawing and clearing respect parent locks. Clearing with `useSelection=true` requires a selection. Use one frame selector per deletion and list each frame once. Moving a single-frame tag's frame moves the tag and its metadata too.
+
+### Layers, cels and frames
+
+- Copying into an occupied cel requires `overwrite=true` and replaces the whole cel. Unlink before editing shared metadata or position. A locked parent protects its children. Unlock the parent first. Remove tilemap references before deleting a tileset.
+- Moving a cel with `edit_cels` (`kind=update`, `toFrame`) rejects occupied destinations by default. To intentionally replace the destination, include `overwrite=true` inside `operation`. The same rule applies to `edit_cels.update` in a batch.
+- When replacing or clearing pixels, include every frame sharing the image. To edit a single linked frame, unlink it first with `edit_cels` and `kind=links, action=unlink`. Copy tilemap cels only between layers sharing a tileset. Switch tilesets before adding cels.
+- For duplicate tag and slice names, use a one-based index where supported or rename the item. Tag ranges must be ordered. Merging checks locks on both layers and their children. Flattening requires unlocked layers.
+- Local selection edits require a selection in the same session. Replacing properties requires `values` (use `{}` to clear). Frame durations range from 1 to 65535 ms. A color fill can grow an existing cel within the canvas. Explicit indexed replacement opacity is absolute.
+- `draw.text` with `measureOnly=true` only measures text. A measurement-only batch also leaves files untouched. Drawing pixels into an empty frame takes one undo step.
+
+### Tiles and palettes
+
+- Use unique slice and tileset names. Unlock both groups before moving a layer. Palette resizing preserves the transparent slot and rejects out-of-range pixel or tile colors. Image imports check colors within the requested crop.
+- Copying a cel onto itself and removing a group with a locked descendant are rejected. Tilemap edits validate the full input before committing. Use existing tile IDs, zero to clear, or `-1` or `null` in rows to skip a cell. Read legend rows by Unicode character.
+- Indexed image imports use the source palette. Indexed destinations require matching colors. Linked cels share one remap, and the transparent index remains visible on background layers. Use integer indices within the palette. A ramp may start at the end of the palette to append colors.
+- Indexed cel copies match colors exactly and preserve the transparent index separately. Add missing destination colors before copying. Palette deduplication keeps the transparent slot distinct. Removal excludes that slot from replacement colors and rejects removing it directly.
+- For `edit_palette` (`kind=entries`, `action=move`), pass distinct zero-based `indices` with destination `to`, or an inclusive `from` and `to` range with destination `at`. The destination is the first index of the moved block in the final palette.
+
+## Credits and licenses
+
+The Rust server uses the MCP Rust SDK (rmcp), yaml_serde, jsonschema, Tokio, tokio-tungstenite, image, and gif. See [Cargo.toml](../Cargo.toml) and [Cargo.lock](../Cargo.lock) for versions.
+
+The tool definitions were adapted from [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp). This project reuses its Lua runtime, bridge extension, command data, and preference data, with a fix for polygon selections. See the original [MIT license](../LICENSE). The embedded [Aseprite API documentation](https://github.com/aseprite/api) retains its [own license](../data/api/LICENSE.txt). Aseprite is distributed separately.

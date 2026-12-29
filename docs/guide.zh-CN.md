@@ -1,0 +1,112 @@
+# 配置与编辑指南
+
+[首页](../README.zh-CN.md) · [示例](examples.zh-CN.md) · [测试](testing.zh-CN.md) · [English](guide.md)
+
+Rust 负责 stdio、参数校验、批处理、实时连接和图片预览，Lua 在 Aseprite 内执行绘图操作。单个可执行文件内嵌工具定义、脚本、桥接扩展和 API 参考。锚点和事件沿用原有的文档属性键，已有文件可以直接打开。
+
+## 批处理和实时编辑
+
+| `backend` | 使用场景 | 行为 |
+| --- | --- | --- |
+| `batch` | 按路径编辑文件 | 每次调用启动无界面编辑器，默认保存修改。支持 `save` 的工具可传 `false`。选区、撤销历史和界面状态不会跨调用保留。 |
+| `live` | 编辑已打开的文档，包括未保存的修改 | 需要连接 Aseprite MCP Bridge。需要确保操作作用于打开的画布时，明确指定此模式。 |
+| `auto`（默认） | 自动选择可用模式 | 优先使用已连接的编辑器，否则使用批处理。 |
+
+实时编辑时，先调用 `prepare_editor`（`kind=install_bridge`） 再启动 Aseprite，或直接调用 `prepare_editor`（`kind=launch`） 完成这两步。只有这两项操作会尝试安装缺失的扩展，已有不同版本时会报错。首次使用可能需要在 Aseprite 中确认权限，然后调用 `get_status` 检查 `live.connected` 是否为 `true`。
+
+**升级到 0.7.9。** 已安装桥接扩展 0.2.0 的用户可以直接沿用。如果扩展版本更早，请退出 Aseprite，将旧的 `aseprite-mcp-bridge` 文件夹移到扩展目录之外备份，再调用 `prepare_editor`（`kind=launch`）。42 个工具名和 6 个 Skills 保持不变。
+
+**可选的 mcp-lazy 启动方式**　运行 `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`。切换旧版服务前先核对占用端口的客户端和会话。同一端口只能由一个服务监听。
+
+**只接入可信客户端。** 服务可执行 Lua 和编辑器命令、读写本机文件及使用剪贴板。工作目录不提供沙箱隔离。加载代码前，本机桥接会检查主机和来源，并通过扩展目录内的私有文件交换一次性凭据。该目录必须归当前用户所有，且不能允许同组或其他用户写入。能访问当前用户账户的进程仍在信任范围内。仅处理文件时建议设置 `ASEPRITE_MCP_PORT=0`。
+
+## 环境变量
+
+| 变量 | 默认值和用途 |
+| --- | --- |
+| `ASEPRITE_PATH` | Aseprite 可执行文件路径。未指定时，macOS 下会检查系统及用户的应用程序目录、Steam 默认安装目录，也会在 `PATH` 中查找 `aseprite`。 |
+| `ASEPRITE_MCP_PORT` | 默认 `41234`，仅监听 `127.0.0.1`。设为 `0` 可关闭实时桥。自定义端口需与扩展一致。端口占用时仍可使用批处理。 |
+| `ASEPRITE_MCP_WORKDIR` | 相对路径的基准目录，默认为服务的当前工作目录。 |
+| `ASEPRITE_USER_DIR` | 用于安装扩展的 Aseprite 用户目录。 |
+| `ASEPRITE_MCP_BATCH_TIMEOUT_MS` | 每个批处理进程的总超时，含退出时间，默认 `120000` 毫秒。 |
+| `ASEPRITE_MCP_LIVE_TIMEOUT_MS` | 实时调用超时，默认 `55000` 毫秒。 |
+
+### 超时处理
+
+内置 Lua 脚本关闭并发布完整响应后，服务端在原始时限内最多再等 2 秒让进程退出。超时会报告所处阶段，请求按失败处理，服务端回收子进程并丢弃暂存文件，不自动重试。超时或断开连接后，请先核对文件和画布再决定是否重试，尤其要注意自定义脚本和 CLI 的直接写入。
+
+原始 `run_cli` 没有脚本完成信号。参数列表恰好为 `[]`、`["--version"]` 或 `["--help"]` 时，默认超时为 3 秒，批处理时限更短时取更短值。其他参数使用批处理时限。显式传入的 `timeoutSeconds`（1 至 600 秒）优先于上述默认值。
+
+## Agent 技能
+
+服务内嵌 6 个工作流。技能用于指导调用顺序，不增加工具或权限。
+
+| 技能 | 使用场景 |
+| --- | --- |
+| [aseprite-workspace](../skills/aseprite-workspace/SKILL.md) | 选择实时画布或磁盘文件，创建快照，恢复到新文件。 |
+| [aseprite-drawing](../skills/aseprite-drawing/SKILL.md) | 在指定图层和帧编辑像素、形状、选区和描边。 |
+| [aseprite-animation](../skills/aseprite-animation/SKILL.md) | 制作补间、镜像标签，设置锚点和动画事件。 |
+| [aseprite-palette](../skills/aseprite-palette/SKILL.md) | 提取、整理和重映射颜色，处理索引色板。 |
+| [aseprite-inspection](../skills/aseprite-inspection/SKILL.md) | 只读检查脚底漂移、帧时长、循环衔接和帧差异。 |
+| [aseprite-export](../skills/aseprite-export/SKILL.md) | 导出 PNG、GIF、精灵表或 Unreal Paper2D 图集。 |
+
+**原生发现。** 支持 [Skills over MCP](https://skills.extensions.modelcontextprotocol.io/) 的客户端能发现 `io.modelcontextprotocol/skills` 扩展，通过 `skills/list` 或 `skills/get` 获取技能信息，使用 `resources/read` 读取 Markdown。例如，将 `{"uri":"skill://aseprite-inspection/SKILL.md"}` 分别传给 `skills/get` 和 `resources/read`。前者返回元数据及含字节数和 SHA-256 摘要的文件清单，后者返回正文。`resources/list` 也会列出这些文件。仅允许读取已内嵌的资源。
+
+**本地发现。** 如果客户端支持本地技能，将对应版本的 6 个 `skills/aseprite-*` 文件夹复制或软链到技能目录（例如 Codex 的 `~/.agents/skills/`），并保留 MCP 服务配置。每个客户端选一种发现方式即可，避免重复条目。在新的 Codex 会话里可以试试“用 $aseprite-inspection 检查走路动画循环时脚底有没有漂移，保留原文件不动”。
+
+## 工具参数与迁移
+
+原有 89 项操作整合为 **42 个公开工具**。升级时请一起更新脚本、权限列表和本地 Skills，再刷新客户端的工具列表。[迁移对照表](../MIGRATION.md) 列出了每个旧名称的去向。
+
+分组工具用 `operation.kind` 选择操作，具体参数放进同一个 `operation` 对象。共用的 `backend`、`sprite` 和 `save` 按工具定义放在外层。单独的工具仍用平铺参数。例如，单独绘制像素用 `draw`，传入 `operation.kind="pixels"`。在 `apply_batch` 中，步骤用 `tool="draw.pixels"`，像素数据放进 `args`。
+
+查询与写入使用不同入口。例如 `preview` 只返回预览，保存 GIF 用 `export_assets`。脚本、菜单命令和命令行各自独立授权。
+
+公开工具名用小写 `snake_case`，动作在前，例如 `create_sprite`、`inspect_sprite`。`draw`、`preview` 和 `undo_redo` 保留简短写法。组内操作省去工具名已表达的部分，例如 `edit_layers` 用 `kind=add`，`draw` 用 `kind=pixels`。
+
+## 保存与导出
+
+**保存文件。** 服务会先核对磁盘上的写入结果，再报告成功或执行 `save=true` 的关闭请求。新画布请先指定文件名保存。写入和批处理编辑期间，服务会锁定输出目录。若目录忙，请等待另一个操作完成并重新核对文件。手工编辑、自定义脚本和其他程序仍可独立写入。
+
+图片、图集、调色板、选区蒙版和剪贴板图片都先写入临时目录。导出不能覆盖原稿或已连接编辑器中的打开文档。检查范围包括硬链接和序列中的每个编号文件。GIF、Paper2D 和快照导出只允许新建文件，其他导出仍可替换无关的已有文件。服务会检查各个目标路径，再替换文件。替换失败时会尝试恢复旧文件。进程崩溃仍可能中断多文件写入。图集图片和 JSON 必须使用不同文件。`filenameFormat` 请使用固定目录，把帧占位符放在文件名中。批处理导入图集需要指定 `saveAs`。
+
+实时保存会先生成副本，所有目标文件都写入后，Aseprite 再通过一次临时保存更新画布的保存状态。这会额外占用临时空间。如果期间画布内容发生变化，服务会提示文件已写入，并保留新修改的未保存状态。
+
+- 可编辑原稿请保存为 `.aseprite` 或 `.ase`。单帧、单个可见图层且图层不透明度为 100% 的普通 PNG 仍可直接修改像素。保存会合并图层或丢失编辑信息时，请另存为新的原生文件。只需要合成图时，用 `export_assets` 或 `save_sprite` 加 `copy=true`，写到其他路径。`close_sprite(save=true)` 保存失败会保留画布。
+- 桥接已连接时，批处理不能覆盖已打开的文档。离线批处理无法查看编辑器标签页。实时保存会核对 MCP 打开或上次保存时记录的磁盘版本。文件已变化、已删除或缺少版本记录（如手动打开的画布）时，请另存到新的 `.aseprite` 路径，再对比两份文件。检查依据包括文件标识、大小和时间戳，无法阻止其他程序同时写入。
+- 标签页改名后，成功保存前仍校验原始磁盘版本。实时导出和跨画布复制只关闭本次临时打开且未修改的输入。
+- 文档保存和批处理自动写回必须在指定路径生成单个文件。需要编号 PNG 序列时，使用 `export_assets` 或给 `save_sprite` 传入 `copy=true`，从 `files` 读取实际路径。实时保存、复制和导出都会检查目标是否与已打开的画布冲突，包括序列中的每个文件。
+
+### 精灵表和预览
+
+- 精灵表的图层和标签筛选必须唯一匹配。指定父组会保留子层的隐藏状态，需要隐藏子层时请单独指定。
+- 导入图集会从磁盘读取已保存的图片，另建画布。需要包含未保存的修改时，请先保存原图。创建失败时仅清理本次新建的画布，修改元数据失败时保留原文件名。
+
+PNG 预览只渲染指定的裁剪区域，最多 16 兆像素，单边不超过 65,535 像素。`maxSize` 限制返回图片的最长边，大图会按比例缩小。
+
+## 编辑保护
+
+**编辑范围。** 实时查询结束后会恢复原来的标签页、图层和帧，查询失败也一样。遇到重名图层，请使用唯一路径或序号。绘制和清除像素时会检查父组锁定状态。使用 `useSelection=true` 清除像素前必须建立选区。删除帧时只用一种方式指定范围，帧号不能重复。移动带单帧标签的帧时，标签和属性会一起移动。
+
+### 图层、画格和帧
+
+- 复制到已有画格需要 `overwrite=true`，会替换整格。修改共享元数据或位置前先解除链接。父组锁定时先解锁父组。删除瓦片集前先解除地图图层对它的引用。
+- 用 `edit_cels`（`kind=update`）设置 `toFrame` 移动 Cel 时，默认拒绝覆盖已有内容。确定要替换目标时，在 `operation` 内传 `overwrite=true`。批量操作中的 `edit_cels.update` 遵循相同规则。
+- 换色或清除像素时，须包含共享图像的全部帧。只编辑其中一帧时，先用 `edit_cels` 的 `kind=links, action=unlink` 解除关联。复制瓦片画格要求两层共用同一瓦片集。切换瓦片集前，图层必须没有画格。
+- 遇到同名标签或切片时，请在支持序号的操作中使用从 1 开始的序号，或先改名。标签起始帧不能晚于结束帧。向下合并会检查两层及其子层的锁定状态，拼合前需要解锁所有图层。
+- 局部选区操作要求当前会话已有选区。替换属性必须传 `values`，清空时显式传 `{}`。帧时长范围为 1 至 65535 毫秒。填色会按需扩展已有画格，范围限于画布。索引色替换时指定的不透明度是绝对值。
+- `draw.text` 使用 `measureOnly=true` 时只测量文字。仅含测量和查询的批量操作也不会写回文件。在空帧绘制像素后，撤销一次即可恢复原状。
+
+### 瓦片和调色板
+
+- 切片和瓦片集请使用唯一名称。移动图层前请解锁原组和目标组。缩减调色板时会检查透明色和画格、瓦片中使用的索引。导入图片时只检查裁剪区域内的颜色。
+- 禁止把画格复制到自身，或删除含锁定子层的组。瓦片地图先校验整次输入，再一次提交。请使用已有的瓦片编号，填 0 清除，行数据中的 `-1` 或 `null` 表示跳过。读取图例时按 Unicode 字符计数。
+- 导入索引色图片时使用源调色板，索引色目标需要有对应颜色。关联画格共享的图像只换色一次，背景层上的透明索引仍显示为可见色。颜色索引必须是调色板范围内的整数。渐变可以从调色板末尾开始追加。
+- 复制索引色 Cel 时按颜色精确匹配，透明色单独映射。目标调色板缺少颜色时，请先补齐。调色板去重会保留透明色槽，删除颜色时不会把可见色映射到透明色槽，也不允许直接删除该槽。
+- 用 `edit_palette`（`kind=entries`、`action=move`）移动颜色时，用不重复的 `indices` 和目标位置 `to`，或用含首尾的 `from`、`to` 范围和目标位置 `at`。位置从 0 开始，目标位置指移动后整组颜色的首个索引。
+
+## 来源和许可
+
+Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tokio-tungstenite、image 和 gif。版本见 [Cargo.toml](../Cargo.toml) 和 [Cargo.lock](../Cargo.lock)。
+
+工具定义由 [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp) 的工具清单转换，沿用其 Lua 运行时、桥接扩展、命令和偏好数据，修正了多边形选择行为。原 MIT 声明见 [LICENSE](../LICENSE)。内嵌的 [Aseprite API 文档](https://github.com/aseprite/api) 保留[独立许可](../data/api/LICENSE.txt)。本项目不含 Aseprite 应用程序。

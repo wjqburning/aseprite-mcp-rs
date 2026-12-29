@@ -1,0 +1,55 @@
+# aseprite-mcp-rs 测试
+
+[首页](../README.zh-CN.md) · [使用指南](guide.zh-CN.md) · [示例](examples.zh-CN.md) · [English](testing.md)
+
+## 测试范围
+
+在 macOS 上使用 Aseprite 1.3.18.7 测试 v0.7.9 时，**42 个工具均已成功调用**。批处理和实时编辑自动化测试覆盖原有 89 项操作，验证了其中 40 个工具的成功调用。为避免日常测试改动个人偏好和剪贴板，自动化测试对以下两个工具只检查无效请求是否被拒绝。我们单独验证了它们的写入功能。
+
+- `set_preference` 在实时编辑器中修改了 `general.show_full_path`。我们用 `inspect_editor` 读回新值，并在恢复后再次核对了原值。
+- `write_clipboard` 在批处理模式下依次写入 UTF-8 文本、写入图片、清空剪贴板。我们通过 macOS 系统剪贴板逐项核对了结果。
+
+测试未穷举所有参数和文件格式。
+
+回归测试覆盖保存失败、并发写入、源文件保护、纯查询批处理、旧导出文件、插帧位置、帧元数据、预览限制、关联帧的撤销重做和关闭失败保护。Rust 测试还验证了拒绝未认证连接和不完整的原生文件。
+
+## Rust 检查
+
+在仓库根目录执行以下命令。最后一条命令还需安装 Aseprite。
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+ASEPRITE_MCP_PORT=0 cargo test --locked -- --include-ignored
+```
+
+## 批处理与实时编辑
+
+先运行 `cargo build --release --locked` 构建可执行文件。
+
+端到端测试用 Python 3 标准库直接与编译产物进行 MCP 通信。批处理使用临时文件夹和独立扩展安装目录。实时测试需打开已安装匹配扩展的 Aseprite，关闭全部文档并保留空窗口。测试期间不要操作该窗口。脚本会创建并关闭测试画布，验证真实撤销、重做、选区移动、关联帧、事件和预览，再多次重连并读回未保存的像素。末尾会保留空窗口。
+
+```sh
+python3 tests/acceptance.py
+python3 tests/acceptance.py --live
+python3 tests/acceptance.py --live --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
+```
+
+确认应用还未启动时，可在实时测试中加 `--launch` 测试启动流程。空闲编辑器中已有文档时，可加 `--preserve-open`，脚本会使用临时画布并核对原有文档摘要和活动标签页是否恢复。通过 mcp-lazy 验证时需使用独立的空闲会话。端口被其他进程占用时，先核对会话归属。
+
+## Agent 技能
+
+完成 release 构建后，第一条命令可单独测试协议。后两条还会在 Aseprite 中使用临时精灵运行全部 6 个工作流。最后一条需要独立的 mcp-lazy 启动入口。
+
+```sh
+python3 -B tests/skills.py
+python3 -B tests/skills.py --examples
+python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/aseprite-mcp"
+```
+
+测试 mcp-lazy 时，启动入口应指向相同版本的服务。包装器还会提供一个生命周期管理工具。
+
+## 进程与压力测试
+
+完成 release 构建后，用 `python3 tests/batch_process.py` 模拟进程卡住、无效响应和管道被继承，无需启动 Aseprite。服务端和验收客户端共用 `data/timeouts.json` 的默认值。客户端额外预留 10 秒用于清理及错误返回。可选的 `python3 tests/batch_stress.py` 会用真实 Aseprite 测量 1,410 次调用，包含两个客户端并发的场景。
