@@ -203,7 +203,8 @@ fn with_user<T>(use_sid: impl FnOnce(PSID) -> Result<T>) -> Result<T> {
             GetCurrentProcess(),
             TOKEN_QUERY,
             &mut token,
-        ))?;
+        ))
+        .context("open process token")?;
         let token = OwnedHandle::from_raw_handle(token);
         let mut data = [0usize; 32];
         let mut len = 0;
@@ -213,7 +214,8 @@ fn with_user<T>(use_sid: impl FnOnce(PSID) -> Result<T>) -> Result<T> {
             data.as_mut_ptr().cast(),
             size_of_val(&data) as u32,
             &mut len,
-        ))?;
+        ))
+        .context("read current user SID")?;
         use_sid((*data.as_ptr().cast::<TOKEN_USER>()).User.Sid)
     }
 }
@@ -236,7 +238,8 @@ fn security(file: &File) -> Result<Security> {
             &mut acl,
             null_mut(),
             &mut descriptor,
-        ))?;
+        ))
+        .context("read security descriptor")?;
     }
     let descriptor = Allocation(descriptor);
     ensure!(
@@ -253,9 +256,16 @@ fn security(file: &File) -> Result<Security> {
 // Never substitute the staging folder's possibly broader permissions for
 // those of an existing document, including on rollback.
 pub fn preserve_acl(source: &Path, outputs: &[&Path]) -> Result<()> {
-    let original = security(&open(source, READ_CONTROL, FILE_FLAG_OPEN_REPARSE_POINT)?)?;
+    let original = security(
+        &open(
+            source,
+            READ_CONTROL | FILE_READ_ATTRIBUTES,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+        .context("open document for ACL lookup")?,
+    )?;
     for path in outputs {
-        let file = open(path, WRITE_DAC, FILE_FLAG_OPEN_REPARSE_POINT)?;
+        let file = acl_target(path, WRITE_DAC)?;
         // SAFETY: original owns the ACL throughout the copy.
         unsafe {
             status(SetSecurityInfo(
@@ -266,15 +276,27 @@ pub fn preserve_acl(source: &Path, outputs: &[&Path]) -> Result<()> {
                 null_mut(),
                 original.acl,
                 null_mut(),
-            ))?;
+            ))
+            .context("copy document access list")?;
         }
     }
     Ok(())
 }
 
+fn acl_target(path: &Path, rights: u32) -> Result<File> {
+    // SetSecurityInfo also queries file attributes and the security descriptor
+    // while applying inheritance rules to a filesystem object.
+    open(
+        path,
+        rights | READ_CONTROL | FILE_READ_ATTRIBUTES,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    )
+    .with_context(|| format!("open {} to set permissions", path.display()))
+}
+
 // Called only on private staging objects created by this process.
 pub fn make_private(path: &Path) -> Result<()> {
-    let file = open(path, WRITE_DAC | WRITE_OWNER, FILE_FLAG_OPEN_REPARSE_POINT)?;
+    let file = acl_target(path, WRITE_DAC | WRITE_OWNER)?;
     with_user(|user| {
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: FILE_ALL_ACCESS,
@@ -294,7 +316,8 @@ pub fn make_private(path: &Path) -> Result<()> {
         let mut acl = null_mut();
         // SAFETY: the SID and ACL remain allocated until SetSecurityInfo returns.
         unsafe {
-            status(SetEntriesInAclW(1, &entry, null_mut(), &mut acl))?;
+            status(SetEntriesInAclW(1, &entry, null_mut(), &mut acl))
+                .context("build private access list")?;
             let _guard = Allocation(acl.cast());
             status(SetSecurityInfo(
                 file.as_raw_handle(),
@@ -306,7 +329,8 @@ pub fn make_private(path: &Path) -> Result<()> {
                 null_mut(),
                 acl,
                 null_mut(),
-            ))?;
+            ))
+            .context("protect private file or directory")?;
         }
         Ok(())
     })

@@ -633,7 +633,7 @@ fn failed_publication_restores_old_files_and_removes_new_ones() -> Result<()> {
     fs::write(&products[0].src, b"overwrite")?;
     fs::write(&products[1].src, b"create")?;
     let err = publish(&mut products).unwrap_err();
-    assert!(err.to_string().contains("Failed to publish"));
+    assert!(err.to_string().contains("Failed to publish"), "{err:#}");
     assert_eq!(fs::read(&products[0].dest)?, b"original");
     assert!(!products[1].dest.exists());
     assert!(!products[2].dest.exists());
