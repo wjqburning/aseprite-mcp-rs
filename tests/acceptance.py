@@ -125,7 +125,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.7.2"
+    assert status["batch"]["runtime"] == "0.7.3"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:
@@ -340,6 +340,121 @@ def scope_checks(c, root):
     edit("draw", operation=dict(pixel, layer="group/ink"))
     edit("draw", operation=dict(pixel, layer=3))
     print("Frame scopes, selection, locked ancestors, layer ambiguity, tags and export conflicts passed")
+
+
+def palette_checks(c, root):
+    red, green = "#ff0000", "#00ff00"
+    source, dest = "colors.aseprite", "swapped.aseprite"
+    for file, colors in [(source,[red,red,green,red]), (dest,["#000000",green,red])]:
+        c.call("create_sprite", backend="batch", operation=dict(kind="blank", width=4, height=4,
+            file=file, colorMode="indexed", palette=colors))
+
+    def edit(file, tool, kind, **args):
+        return c.call(tool, backend="batch", sprite=file, operation=dict(kind=kind, **args))
+
+    def entries(file, action, **args):
+        return edit(file, "edit_palette", "entries", action=action, **args)
+
+    def row(file):
+        return edit(file, "inspect_sprite", "pixels", rect=bounds(0,0,4,1), format="hex")["rows"][0]
+
+    edit(source, "draw", "pixels", pixels=[dict(x=i, y=0, color=i) for i in range(4)])
+    expected = [None, red+"ff", green+"ff", red+"ff"]
+    assert row(source) == expected
+    assert entries(source,"dedupe")["size"] == 3
+    assert row(source) == expected
+    before = (root / source).read_bytes()
+    for fragment, action, args in [
+        ("transparent", "remove", dict(indices=[0])),
+        ("Duplicate", "move", dict(indices=[1,1], to=2)),
+        ("out of range", "move", dict(indices=[3], to=1)),
+        ("out of range", "move", dict(indices=[1], to=3)),
+        ("Empty", "move", dict(indices=[], to=0)),
+        ("Move requires", "move", {"from":1, "to":2}),
+        ("Choose indices", "remove", dict(indices=[1], to=2)),
+    ]:
+        fails(fragment, entries, source, action, **args)
+    copy = dict(fromSprite=source, fromLayer=1, fromFrame=1, toLayer=1, toFrame=1)
+    edit(dest, "edit_cels", "copy", **copy)
+    assert row(dest) == expected
+    assert entries(dest, "move", indices=[0], to=2)["colors"] == [green+"ff",red+"ff","#000000ff"]
+    assert row(dest) == expected
+    edit(dest, "edit_cels", "copy", **copy)
+    assert row(dest) == expected
+    assert entries(dest, "move", **{"from":0, "to":1, "at":1})["size"] == 3
+    assert row(dest) == expected
+    entries(dest, "remove", indices=[2])
+    dest_before = (root / dest).read_bytes()
+    fails("Destination palette lacks", edit, dest, "edit_cels", "copy", **copy)
+    assert (root / dest).read_bytes() == dest_before
+    assert (root / source).read_bytes() == before
+    entries(source, "remove", indices=[1])
+    assert row(source) == [None,green+"ff",green+"ff",green+"ff"]
+    edit(dest, "edit_frames", "add", empty=True)
+    edit(dest, "draw", "text", text="X", font="builtin", color=green, opacity=128, frame=2)
+    assert edit(dest, "inspect_sprite", "pixels", frame=2, rect=bounds(0,0),
+                format="hex")["rows"] == [[green+"80"]]
+    print("Palette transparency, removal, valid and invalid moves and cross-file cel colors passed")
+
+
+def edit_guard_checks(c, root):
+    path = root / "guards.aseprite"
+    c.call("create_sprite", backend="batch", operation=dict(kind="blank", file=path.name,
+        width=8, height=8, frames=4, layerName="ink", background="#ffaa00"))
+
+    def edit(tool, /, **args):
+        return c.call(tool, backend="batch", sprite=path.name, **args)
+
+    def stamp():
+        return path.stat().st_mtime_ns, path.read_bytes()
+
+    def pixel(frame):
+        return edit("inspect_sprite", operation=dict(kind="pixels", frame=frame,
+            rect=bounds(0,0), format="hex"))["rows"][0][0]
+
+    before = stamp()
+    measure = dict(text="X", font="builtin", measureOnly=True)
+    assert edit("draw", operation=dict(kind="text", **measure))["width"] == 5
+    edit("apply_batch", operations=[op("draw.text", **measure), op("inspect_metadata.events", action="list")])
+    assert stamp() == before
+    c.call("create_sprite", backend="batch", operation=dict(kind="blank", file="ink.png",
+        width=4, height=4, background="#ff0000"))
+    edit("draw", operation=dict(kind="image", frame=2, file="ink.png", opacity=0))
+    edit("draw", operation=dict(kind="text", frame=3, text="X", font="builtin", color="#ff0000", opacity=0))
+    assert pixel(2) is None and pixel(3) is None
+    assert not edit("inspect_sprite", operation=dict(kind="cels", frames=[2,3]))
+    edit("draw", operation=dict(kind="image", frame=4, file="ink.png", opacity=128))
+    assert pixel(4) == "#ff000080"
+    edit("edit_layers", operation=dict(kind="add", name="upper"))
+    edit("draw", operation=dict(kind="pixels", layer="upper", pixels=[dict(x=0,y=0,color="#111111")]))
+    edit("edit_layers", operation=dict(kind="update", layer="ink", editable=False))
+    locked = stamp()
+    for mode in ["down","flatten","visible"]:
+        fails("locked", edit, "remove_content", operation=dict(kind="merge_layers", layer="upper", mode=mode))
+    assert stamp() == locked
+    edit("edit_layers", operation=dict(kind="update", layer="ink", editable=True))
+    assert edit("remove_content", operation=dict(kind="merge_layers", layer="upper", mode="down"))["layers"] == ["ink"]
+    edit("edit_layers", operation=dict(kind="add", type="group", name="group"))
+    edit("edit_layers", operation=dict(kind="add", name="locked", parent="group", editable=False))
+    fails("locked", edit, "remove_content", operation=dict(kind="merge_layers", layer="group", mode="down"))
+    names = "edit_tags_and_slices"
+    for i in (1,3):
+        edit(names, operation={"kind":"add_tag", "name":"dup", "from":i, "to":i})
+        edit(names, operation=dict(kind="add_slice", name="dup", bounds=bounds(i,i)))
+    edit(names, operation={"kind":"add_tag", "name":"solo", "from":1, "to":1})
+    before = stamp()
+    fails("ambiguous", edit, "remove_content", operation=dict(kind="frames", tag="dup"))
+    fails("ambiguous", edit, names, operation=dict(kind="delete_tag", tag="dup"))
+    fails("ambiguous", edit, names, operation=dict(kind="delete_slice", slice="dup"))
+    fails("starts after", edit, names, operation={"kind":"add_tag","name":"bad","from":3,"to":1})
+    fails("starts after", edit, names, operation={"kind":"update_tag","tag":"solo","name":"bad","from":4})
+    assert stamp() == before
+    for first,last in [(3,4),(1,2)]:
+        tag = edit(names, operation={"kind":"update_tag","tag":"solo","from":first,"to":last})
+        assert (tag["from"],tag["to"]) == (first,last)
+    edit(names, operation=dict(kind="delete_slice", slice=1))
+    assert len(edit("inspect_sprite", operation=dict(kind="info"))["slices"]) == 1
+    print("Measurement, opacity, merge locks, ambiguous names and tag ranges passed")
 
 
 def integrity_checks(c, root, binary):
@@ -761,6 +876,73 @@ def wait_for_editor(c, seconds=18):
     return False
 
 
+def live_edit_guards(live, root):
+    folder = root.resolve() / "live-guards"
+    folder.mkdir()
+    original = folder / "original.aseprite"
+    sid = live("create_sprite", operation=dict(kind="blank", width=4, height=4, frames=3,
+        background="#ffaa00", layerName="ink"))["id"]
+
+    def edit(tool, /, **args):
+        return live(tool, sprite=sid, **args)
+
+    def info():
+        return edit("inspect_sprite", operation=dict(kind="info"))
+
+    def pixels():
+        return [edit("inspect_sprite", operation=dict(kind="pixels", format="hex", frame=f,
+            rect=bounds(0,0)))["rows"][0][0] for f in (1,2)]
+
+    def clean():
+        current = info()
+        assert not current["modified"] and len(current["layers"]) == 1, current
+        assert [c["frame"] for c in edit("inspect_sprite", operation=dict(kind="cels"))] == [1]
+
+    def draw(color, x=0):
+        return edit("draw", operation=dict(kind="pixels", frame=2, pixels=[dict(x=x,y=0,color=color)]))
+
+    try:
+        edit("save_sprite", file=str(original))
+        before = original.read_bytes()
+        fails("Bad color", draw, "invalid")
+        assert draw("#ff0000",8)["drawn"] == 0
+        fails("only applies", edit, "edit_layers", operation=dict(kind="add", type="group",
+            name="bad", image=str(folder / "missing.png")))
+        fails("not a group", edit, "edit_layers", operation=dict(kind="add", name="bad", parent="ink"))
+        clean()
+        draw("#ff0000")
+        both = ["#ffaa00ff", "#ff0000ff"]
+        assert pixels() == both
+        edit("undo_redo", action="undo")
+        clean()
+        edit("undo_redo", action="redo")
+        assert pixels() == both
+        move = dict(kind="update", layer=1, frame=1, toFrame=2)
+        fails("overwrite=true", edit, "edit_cels", operation=dict(move, dx=1))
+        fails("overwrite=true", edit, "apply_batch", operations=[
+            op("edit_layers.add", name="rolled back"), op("edit_cels.update", layer=1, frame=1, toFrame=2)])
+        assert len(info()["layers"]) == 1 and pixels() == both
+        edit("edit_cels", operation=dict(move, overwrite=True))
+        assert pixels() == [None, both[0]]
+        edit("undo_redo", action="undo")
+        assert pixels() == both
+
+        # The second destination is rejected by Rust after rendering succeeds.
+        (folder / "out2.png").symlink_to(original)
+        fails("invalid output file", edit, "save_sprite", file=str(folder / "out.png"))
+        current = info()
+        assert current["modified"] and current["filename"] == str(original), current
+        assert original.read_bytes() == before and not (folder / "out1.png").exists()
+        assert not (folder / "out3.png").exists() and (folder / "out2.png").is_symlink()
+        fails("unsaved changes", edit, "close_sprite")
+        assert pixels() == both
+        edit("save_sprite")
+        assert not info()["modified"] and original.read_bytes() != before
+    finally:
+        live("close_sprite", sprite=sid, discardChanges=True)
+    print("Live failed saves, creation rollback, one-step drawing undo and cel overwrite protection passed")
+
+
 def live_scope_checks(live, root):
     root = root.resolve() / "live-scope"
     root.mkdir()
@@ -830,6 +1012,7 @@ def live_checks(c, root):
 
     assert live("inspect_editor", operation=dict(kind="state"))["ui"]
     assert live("inspect_editor", operation=dict(kind="sprites")) == [], "need an empty editor"
+    live_edit_guards(live, root)
     live_scope_checks(live, root)
     sid = live("create_sprite", operation=dict(kind="blank",width=8,height=8,background="#ffaa00"))["id"]
     try:
@@ -961,6 +1144,8 @@ def main():
             batch_checks(c, root)
             integrity_checks(c, root, binary)
             scope_checks(c, root)
+            palette_checks(c, root)
+            edit_guard_checks(c, root)
             feature_checks(c, root)
             production_checks(c, root)
             unreal_checks(c, root)

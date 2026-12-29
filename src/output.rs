@@ -23,6 +23,10 @@ pub(crate) fn check_native(path: &Path) -> Result<()> {
     let info = fs::metadata(path)?;
     ensure!(info.is_file(), "expected a regular snapshot file");
     let mut header = [0; 128];
+    ensure!(
+        info.len() >= header.len() as u64,
+        "invalid or incomplete native sprite header"
+    );
     fs::File::open(path)?.read_exact(&mut header)?;
     ensure!(
         header[4..6] == [0xe0, 0xa5]

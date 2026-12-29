@@ -3,7 +3,7 @@
 -- runner.lua) or inside the GUI through the bridge extension. Rust resolves
 -- grouped tools to individual operations before calling a Lua handler.
 
-local MCP = { version = "0.7.2", mode = "batch", handlers = {} }
+local MCP = { version = "0.7.3", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)
@@ -516,16 +516,25 @@ local function edit_frames(spr, a)
   return list, seen
 end
 
+local function named_item(items, ref, kind)
+  if type(ref) == "number" and items[ref] then return items[ref] end
+  local found
+  for _, item in ipairs(items) do
+    if item.name == ref then
+      if found then fail("%s '%s' is ambiguous; use a unique name",kind,ref) end
+      found = item
+    end
+  end
+  if not found then fail("No %s '%s'",kind,tostring(ref)) end
+  return found
+end
+
 function MCP.tag(spr, ref)
-  for _, t in ipairs(spr.tags) do if t.name == ref then return t end end
-  if type(ref) == "number" and spr.tags[ref] then return spr.tags[ref] end
-  fail("No tag '%s'", tostring(ref))
+  return named_item(spr.tags, ref, "tag")
 end
 
 function MCP.slice(spr, ref)
-  for _, s in ipairs(spr.slices) do if s.name == ref then return s end end
-  if type(ref) == "number" and spr.slices[ref] then return spr.slices[ref] end
-  fail("No slice '%s'", tostring(ref))
+  return named_item(spr.slices, ref, "slice")
 end
 
 function MCP.tileset(spr, ref)
@@ -809,13 +818,27 @@ function MCP.place_image(spr, layer, frame, src, pos, opts)
   opts = opts or {}
   if layer.isGroup then fail("Layer '%s' is a group; pick an image layer", layer.name) end
   writable(layer)
-  src = MCP.to_sprite_mode(spr, src)
   local mode = opts.mode or "blend"
   local cel = layer:cel(frame)
-  if cel == nil then
-    return spr:newCel(layer, frame, src, pos)
-  end
-  if mode == "replace" then
+  if opts.opacity == 0 and mode == "blend" then return cel end
+  src = MCP.to_sprite_mode(spr, src)
+  if not cel or mode == "replace" then
+    if spr.colorMode == ColorMode.INDEXED and opts.opacity and opts.opacity < 255 then
+      -- Indexed pixels carry no independent alpha channel.
+      app.transaction("MCP place indexed image", function()
+        if cel then MCP.commit_cel(cel,src,pos)
+        else cel = spr:newCel(layer,frame,src,pos) end
+        cel.opacity = math.floor(cel.opacity * opts.opacity / 255 + 0.5)
+      end)
+      return cel
+    end
+    if opts.opacity and opts.opacity < 255 then
+      local img = new_image(spr, src.width, src.height)
+      img:clear()
+      img:drawImage(src, Point(0,0), opts.opacity, BlendMode.NORMAL)
+      src = img
+    end
+    if not cel then return spr:newCel(layer, frame, src, pos) end
     MCP.commit_cel(cel, src, pos)
     return cel
   end
@@ -970,26 +993,35 @@ local function expect_files(file, count)
   if single_image[app.fs.fileExtension(file):lower()] then MCP.ctx.expectedFiles = count end
 end
 
+local pending_save
 local function save_document(spr, file, field, copy)
   local path = MCP.ctx.stage[field] or file
   if path ~= file then expect_files(file, #spr.frames) end
   if copy then return spr:saveCopyAs(path) end
   if path ~= file and MCP.mode == "live" then
-    -- Check the generated sequence before saveAs can mark the live tab clean.
     if spr:saveCopyAs(path) == false then fail("Save failed for " .. file) end
-    local files = app.fs.listFiles(app.fs.filePath(path))
-    if #files == 0 or (MCP.ctx.expectedFiles and #files ~= MCP.ctx.expectedFiles) then
-      fail("Save failed for " .. file)
-    end
-    for _,name in ipairs(files) do
-      local dest = app.fs.joinPath(app.fs.filePath(file), name)
-      if app.fs.isDirectory(dest) then fail("invalid output file: " .. dest) end
-    end
+    pending_save = {id=spr.id, previous=spr.filename, file=file, token=path}
+    MCP.ctx.pendingSave = path
+    return true
   end
   local ok = spr:saveAs(path)
   if path ~= file then spr.filename = file end
   return ok
 end
+
+-- saveAs is the editor's API for moving the undo history's saved position.
+-- Rust calls this only after all destinations have been verified and written.
+handler("finish_save", false, function(a)
+  local p = pending_save
+  pending_save = nil
+  if not p or a.token ~= p.token then fail("Live document changed during save") end
+  local spr = resolve_sprite(p.id)
+  if spr.filename ~= p.previous then fail("Live document renamed during save") end
+  local path = app.fs.joinPath(a.dir,app.fs.fileName(p.file))
+  if spr:saveAs(path) == false or spr.isModified then fail("Could not finalize save") end
+  spr.filename = p.file
+  return MCP.sprite_summary(spr)
+end)
 
 function MCP.dispatch(reqText)
   local ok, req = pcall(json.decode, reqText)
@@ -997,6 +1029,7 @@ function MCP.dispatch(reqText)
   local h = MCP.handlers[req.tool]
   if not h then return json.encode({ ok = false, error = "Unknown tool '" .. tostring(req.tool) .. "'" }) end
   local args = req.args or {}
+  if req.tool ~= "finish_save" then pending_save = nil end
   MCP.ctx = { touched = {}, output = {}, args = args, inCall = true, stage = args._stage or {} }
   args._stage = nil
   local tb
@@ -1042,6 +1075,7 @@ function MCP.dispatch(reqText)
     if #saved > 0 then resp.saved = saved end
   end
   resp.expectedFiles = MCP.ctx.expectedFiles
+  resp.pendingSave = MCP.ctx.pendingSave
   if MCP.mode == "live" and app.isUIAvailable then pcall(app.refresh) end
   MCP.ctx.inCall = false
   local okEnc, text = pcall(json.encode, resp)
@@ -1220,7 +1254,7 @@ handler("new_sprite", false, function(a)
   local saved
   if a.file then
     if save_document(spr,a.file,"file") == false then fail("Save failed for " .. a.file) end
-    saved = spr.filename
+    saved = a.file
   elseif MCP.mode == "batch" then
     fail("In batch mode new_sprite needs 'file' (a path to save to), otherwise the sprite is lost when the process exits")
   end
@@ -1409,6 +1443,11 @@ end
 handler("add_layer", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local kind = a.type or "image"
+  if a.image ~= nil and (kind == "group" or kind == "tilemap") then
+    fail("'image' only applies to image and reference layers")
+  end
+  local src = a.image and MCP.image_from_spec(a.image)
+  local frame = src and MCP.frame(spr, a.frame or 1)
   local l
   app.transaction("MCP add layer", function()
     if kind == "group" then
@@ -1438,22 +1477,18 @@ handler("add_layer", true, function(a)
       if a.above ~= nil then idx = idx + 1 end
       l.stackIndex = idx
     end
-  end)
-  if a.below == nil and a.above == nil and a.parent == nil and a.stackIndex == nil and l.parent == spr then
-    if l.stackIndex ~= #spr.layers then l.stackIndex = #spr.layers end
-  end
-  if a.image ~= nil then
-    if l.isGroup or l.isTilemap then fail("'image' only applies to image and reference layers") end
-    local src = MCP.image_from_spec(a.image)
-    local frame = MCP.frame(spr, a.frame or 1)
-    local pos = Point(a.x or 0, a.y or 0)
-    if l.isReference then
-      -- Reference layers keep the image's own colors.
-      spr:newCel(l, frame, src, pos)
-    else
-      MCP.place_image(spr, l, frame, src, pos, { mode = "replace" })
+    if a.below == nil and a.above == nil and a.parent == nil and a.stackIndex == nil and l.parent == spr then
+      if l.stackIndex ~= #spr.layers then l.stackIndex = #spr.layers end
     end
-  end
+    if src then
+      local pos = Point(a.x or 0, a.y or 0)
+      if l.isReference then
+        spr:newCel(l, frame, src, pos)
+      else
+        MCP.place_image(spr, l, frame, src, pos, { mode = "replace" })
+      end
+    end
+  end)
   app.layer = l
   return MCP.layer_info(l)
 end)
@@ -1486,14 +1521,22 @@ end)
 handler("merge_layers", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local mode = a.mode or "down"
+  local function check_tree(layer)
+    writable(layer)
+    if layer.isGroup then
+      for _, child in ipairs(layer.layers) do check_tree(child) end
+    end
+  end
   if mode == "down" then
     local l = MCP.layer(spr, a.layer)
+    if l.stackIndex <= 1 then fail("No layer below '%s'",l.name) end
+    check_tree(l)
+    check_tree(l.parent.layers[l.stackIndex-1])
     MCP.activate(spr, l, nil)
     app.command.MergeDownLayer()
-  elseif mode == "flatten" then
-    app.command.FlattenLayers{ visibleOnly = false }
-  elseif mode == "visible" then
-    app.command.FlattenLayers{ visibleOnly = true }
+  elseif mode == "flatten" or mode == "visible" then
+    for _, layer in ipairs(spr.layers) do check_tree(layer) end
+    app.command.FlattenLayers{ visibleOnly = mode == "visible" }
   else
     fail("mode must be down, flatten or visible")
   end
@@ -1631,6 +1674,17 @@ handler("batch_operations", batch_mutates, function(a)
   return {steps=steps}
 end)
 
+-- Extend the range before shrinking it so its endpoints never cross.
+local function set_tag_range(tag, first, last)
+  if first.frameNumber > tag.toFrame.frameNumber then
+    tag.toFrame = last
+    tag.fromFrame = first
+  else
+    tag.fromFrame = first
+    tag.toFrame = last
+  end
+end
+
 -- Move the original cels, including links and user data. The caller owns
 -- the undo transaction and remaps tracks using the final timeline only.
 local function relocate_frame(spr, from, to)
@@ -1655,14 +1709,7 @@ local function relocate_frame(spr, from, to)
   spr.frames[insertAt].duration = duration
   for _, tag in ipairs(singles) do
     local dest = spr.frames[insertAt]
-    -- Extend the range before shrinking it so its endpoints never cross.
-    if insertAt > src then
-      tag.toFrame = dest
-      tag.fromFrame = dest
-    else
-      tag.fromFrame = dest
-      tag.toFrame = dest
-    end
+    set_tag_range(tag,dest,dest)
   end
   spr:deleteFrame(spr.frames[src])
 end
@@ -1767,6 +1814,10 @@ handler("update_cel", true, function(a)
   local f = MCP.frame(spr, a.frame)
   local c = l:cel(f)
   if not c then fail("No cel at layer '%s' frame %d", l.name, f.frameNumber) end
+  local dest = a.toFrame and MCP.frame(spr, a.toFrame)
+  if dest and dest.frameNumber ~= f.frameNumber and l:cel(dest) and not a.overwrite then
+    fail("Destination cel exists; pass overwrite=true to replace it")
+  end
   app.transaction("MCP update cel", function()
     if a.x ~= nil or a.y ~= nil then c.position = Point(a.x or c.position.x, a.y or c.position.y) end
     if a.dx ~= nil or a.dy ~= nil then c.position = Point(c.position.x + (a.dx or 0), c.position.y + (a.dy or 0)) end
@@ -1775,7 +1826,7 @@ handler("update_cel", true, function(a)
     if a.color ~= nil then c.color = MCP.color(a.color) end
     if a.data ~= nil then c.data = a.data end
     if a.properties ~= nil then for k, v in pairs(a.properties) do c.properties[k] = v end end
-    if a.toFrame ~= nil then c.frame = MCP.frame(spr, a.toFrame) end
+    if dest and dest.frameNumber ~= f.frameNumber then c.frame = dest end
   end)
   return MCP.cel_info(c)
 end)
@@ -1794,6 +1845,56 @@ handler("delete_cel", true, function(a)
   return { layer = MCP.layer_path(l), deletedFrames = json.array(deleted) }
 end)
 
+-- Palette indices belong to a document. Map the used colors, keeping
+-- transparency distinct even when an opaque entry has the same RGBA.
+local function copied_image(c, target)
+  local src, dst = c.layer.sprite, target.sprite
+  local img = c.image
+  if src == dst and c.layer.isBackground == target.isBackground then return img:clone() end
+  if img.colorMode == dst.colorMode and img.colorMode ~= ColorMode.INDEXED then return img:clone() end
+  if img.colorMode == ColorMode.TILEMAP or target.isTilemap then fail("Cannot remap tilemap cels") end
+  local out = new_image(dst,img.width,img.height)
+  local indexed = dst.colorMode == ColorMode.INDEXED
+  local indices = {}
+  if indexed then
+    local pal = dst.palettes[1]
+    for i=0,#pal-1 do
+      if target.isBackground or i ~= dst.transparentColor then
+        local key = pal:getColor(i).rgbaPixel
+        if not indices[key] then indices[key] = i end
+      end
+    end
+  end
+  local function convert(px)
+    local color
+    if img.colorMode == ColorMode.INDEXED then
+      if not c.layer.isBackground and px == src.transparentColor then
+        color = Color{r=0,g=0,b=0,a=0}
+      else
+        color = src.palettes[1]:getColor(px)
+      end
+    elseif img.colorMode == ColorMode.GRAY then
+      color = Color{gray=pc.grayaV(px),alpha=pc.grayaA(px)}
+    else
+      color = Color{r=pc.rgbaR(px),g=pc.rgbaG(px),b=pc.rgbaB(px),a=pc.rgbaA(px)}
+    end
+    if not indexed then return dst.colorMode == ColorMode.GRAY and color.grayPixel or color.rgbaPixel end
+    if color.alpha == 0 and not target.isBackground then return dst.transparentColor end
+    return indices[color.rgbaPixel] or fail("Destination palette lacks %s",MCP.color_out(color))
+  end
+  local cache = {}
+  for it in img:pixels() do
+    local px = it()
+    local value = cache[px]
+    if value == nil then
+      value = convert(px)
+      if img.colorMode == ColorMode.INDEXED or indexed then cache[px] = value end
+    end
+    out:drawPixel(it.x,it.y,value)
+  end
+  return out
+end
+
 handler("copy_cel", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local srcSpr = a.fromSprite ~= nil and resolve_sprite(a.fromSprite) or spr
@@ -1805,11 +1906,14 @@ handler("copy_cel", true, function(a)
   local dl = (a.toLayer ~= nil or srcSpr ~= spr) and MCP.layer(spr, a.toLayer) or sl
   writable(dl)
   local df = (a.toFrame ~= nil or srcSpr ~= spr) and MCP.frame(spr, a.toFrame) or sf
-  local img = c.image:clone()
+  local img = copied_image(c,dl)
   local pos = c.position
   if a.x ~= nil or a.y ~= nil then pos = Point(a.x or pos.x, a.y or pos.y) end
-  local nc = spr:newCel(dl, df, img, pos)
-  nc.opacity = c.opacity
+  local nc, opacity = nil, c.opacity
+  app.transaction("MCP copy cel",function()
+    nc = spr:newCel(dl, df, img, pos)
+    nc.opacity = opacity
+  end)
   return MCP.cel_info(nc)
 end)
 
@@ -1854,7 +1958,9 @@ handler("draw_pixels", true, function(a)
   local frame = MCP.frame(spr, a.frame)
   local list = collect_pixels(a)
   if #list == 0 then fail("Nothing to draw: pass 'pixels' or 'rows'+'legend'") end
-  local cel = MCP.editable_cel(spr, layer, frame)
+  writable(layer)
+  if layer.isGroup then fail("Choose an image layer") end
+  local cel = layer:cel(frame)
   local minx, miny, maxx, maxy = math.huge, math.huge, -math.huge, -math.huge
   local canvas = spr.bounds
   local kept = {}
@@ -1868,7 +1974,14 @@ handler("draw_pixels", true, function(a)
     end
   end
   if #kept == 0 then return { drawn = 0, note = "All pixels fell outside the canvas" } end
-  local img, origin = MCP.grow_image(spr, cel, Rectangle(minx, miny, maxx - minx + 1, maxy - miny + 1))
+  local img, origin
+  if cel then
+    img, origin = MCP.grow_image(spr, cel, Rectangle(minx, miny, maxx - minx + 1, maxy - miny + 1))
+  else
+    img = new_image(spr, spr.width, spr.height, layer.isTilemap and ColorMode.TILEMAP or nil)
+    img:clear()
+    origin = Point(0,0)
+  end
   local cache = {}
   local blend = a.blend == true
   for _, p in ipairs(kept) do
@@ -1884,7 +1997,8 @@ handler("draw_pixels", true, function(a)
       img:drawPixel(x, y, px)
     end
   end
-  MCP.commit_cel(cel, img, origin)
+  if cel then MCP.commit_cel(cel, img, origin)
+  else cel = spr:newCel(layer, frame, img, origin) end
   return { drawn = #kept, cel = MCP.cel_info(cel) }
 end)
 
@@ -2027,7 +2141,7 @@ handler("draw_image", true, function(a)
   end
   local cel = MCP.place_image(spr, layer, frame, src, Point(a.x or 0, a.y or 0),
                               { mode = a.mode, opacity = a.opacity, blendMode = a.blendMode })
-  return MCP.cel_info(cel)
+  return cel and MCP.cel_info(cel) or {drawn=0}
 end)
 
 handler("clear", true, function(a)
@@ -2347,13 +2461,13 @@ end)
 -- Handlers: tags and slices
 ----------------------------------------------------------------------
 
-local function apply_tag(spr, t, a)
+local function tag_range(spr, first, last)
+  if first > last then fail("Tag range starts after its end") end
+  return MCP.frame(spr,first), MCP.frame(spr,last)
+end
+
+local function apply_tag(t, a)
   if a.name ~= nil then t.name = a.name end
-  if a.from ~= nil or a.to ~= nil then
-    local from, to = a.from or t.fromFrame.frameNumber, a.to or t.toFrame.frameNumber
-    t.fromFrame = MCP.frame(spr, from)
-    t.toFrame = MCP.frame(spr, to)
-  end
   if a.aniDir ~= nil then t.aniDir = ani_dir(a.aniDir) end
   if a.repeats ~= nil then t.repeats = a.repeats end
   if a.color ~= nil then t.color = MCP.color(a.color) end
@@ -2364,11 +2478,11 @@ end
 handler("add_tag", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local from, to = a.from or 1, a.to or (a.from or #spr.frames)
-  MCP.frame(spr, from); MCP.frame(spr, to)
+  local first,last = tag_range(spr, from, to)
   local t
   app.transaction("MCP add tag", function()
-    t = spr:newTag(from, to)
-    apply_tag(spr, t, a)
+    t = spr:newTag(first, last)
+    apply_tag(t, a)
   end)
   return MCP.tag_info(t)
 end)
@@ -2376,7 +2490,11 @@ end)
 handler("update_tag", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local t = MCP.tag(spr, a.tag)
-  app.transaction("MCP update tag", function() apply_tag(spr, t, a) end)
+  local first,last = tag_range(spr, a.from or t.fromFrame.frameNumber, a.to or t.toFrame.frameNumber)
+  app.transaction("MCP update tag", function()
+    if a.from or a.to then set_tag_range(t,first,last) end
+    apply_tag(t, a)
+  end)
   return MCP.tag_info(t)
 end)
 
@@ -3329,7 +3447,7 @@ local function font_line_image(text, color, fontName, fontSize)
   return Image(img, Rectangle(0, 0, b.x + b.width, b.y + b.height))
 end
 
-handler("draw_text", true, function(a)
+handler("draw_text", function(a) return not a.measureOnly end, function(a)
   local spr = MCP.sprite(a.sprite)
   local layer = MCP.layer(spr, a.layer)
   local frame = MCP.frame(spr, a.frame)
@@ -3373,7 +3491,7 @@ handler("draw_text", true, function(a)
   end
   local cel = MCP.place_image(spr, layer, frame, img, Point(x, y), { opacity = a.opacity })
   return { font = used, bounds = { x = x, y = y, width = img.width, height = img.height },
-           cel = MCP.cel_info(cel), note = note }
+           cel = cel and MCP.cel_info(cel), note = note }
 end)
 
 ----------------------------------------------------------------------
@@ -3451,7 +3569,7 @@ handler("draw_shapes", true, function(a)
   local part = Image(img, b)
   local cel = MCP.place_image(spr, layer, frame, part, Point(b.x, b.y),
                               { opacity = a.opacity, blendMode = a.blendMode })
-  return { drawn = #a.shapes, bounds = rect_out(b), cel = MCP.cel_info(cel) }
+  return { drawn = a.opacity == 0 and 0 or #a.shapes, bounds = rect_out(b), cel = cel and MCP.cel_info(cel) }
 end)
 
 ----------------------------------------------------------------------
@@ -3570,7 +3688,7 @@ handler("palette_edit", true, function(a)
   -- entries[i] = { color = Color, old = 0-based original index or nil }
   local entries = {}
   for i = 0, n - 1 do entries[i + 1] = { color = pal:getColor(i), old = i } end
-  local function range(default_all)
+  local function range()
     local from = a.from or 0
     local to = a.to or (n - 1)
     if from < 0 or to >= n or from > to then fail("Palette range %d..%d is outside 0..%d", from, to, n - 1) end
@@ -3578,6 +3696,24 @@ handler("palette_edit", true, function(a)
   end
   local act = a.action
   local removedMap = {}
+  local transparent = spr.colorMode == ColorMode.INDEXED and spr.transparentColor or nil
+  local function selected_indices()
+    local idx, set = {}, {}
+    if a.indices then
+      if a.from ~= nil or (act == "remove" and a.to ~= nil) then fail("Choose indices or a range") end
+      if #a.indices == 0 then fail("Empty palette index list") end
+      for _,i in ipairs(a.indices) do
+        if i < 0 or i >= n then fail("Palette index %d out of range",i) end
+        if set[i+1] then fail("Duplicate palette index %d",i) end
+        idx[#idx+1], set[i+1] = i, true
+      end
+      table.sort(idx)
+    else
+      local first,last = range()
+      for i=first,last do idx[#idx+1], set[i+1] = i, true end
+    end
+    return idx,set
+  end
   if act == "add" or act == "insert" then
     local at = act == "add" and n or (a.at or n)
     if at < 0 or at > n then fail("'at' must be 0..%d", n) end
@@ -3585,31 +3721,37 @@ handler("palette_edit", true, function(a)
     for i, c in ipairs(a.colors or fail("'colors' is required")) do new[i] = { color = MCP.color(c) } end
     for i = #new, 1, -1 do table.insert(entries, at + 1, new[i]) end
   elseif act == "remove" then
-    local drop = {}
-    if a.indices then for _, i in ipairs(a.indices) do drop[i + 1] = true end
-    else local f, t = range(); for i = f, t do drop[i + 1] = true end end
+    local _, drop = selected_indices()
+    if transparent and drop[transparent+1] then fail("Cannot remove the transparent palette index") end
     local kept = {}
     for i, e in ipairs(entries) do if not drop[i] then kept[#kept + 1] = e end end
     if #kept == 0 then fail("Cannot remove every color") end
     -- Pixels using removed colors move to the nearest remaining color.
     local cols = {}
     for i, e in ipairs(entries) do cols[i] = e.color end
-    for i in pairs(drop) do
-      local near = nearest_index(cols, entries[i].color, drop)
-      removedMap[i - 1] = entries[near].old
+    if a.remapPixels ~= false then
+      local exclude = {}
+      for i in pairs(drop) do exclude[i] = true end
+      if transparent then exclude[transparent+1] = true end
+      for i in pairs(drop) do
+        local near = nearest_index(cols, entries[i].color, exclude)
+        if not near then fail("Keep at least one non-transparent palette entry") end
+        removedMap[i - 1] = entries[near].old
+      end
     end
     entries = kept
   elseif act == "move" then
-    local idx = {}
-    if a.indices then for _, i in ipairs(a.indices) do idx[#idx + 1] = i end
-    else local f, t = range(); for i = f, t do idx[#idx + 1] = i end end
-    table.sort(idx)
-    local moving, set = {}, {}
-    for _, i in ipairs(idx) do moving[#moving + 1] = entries[i + 1]; set[i + 1] = true end
+    if a.indices and a.at ~= nil then fail("Use to for the destination with indices") end
+    if not a.indices and (a.from == nil or a.to == nil or a.at == nil) then
+      fail("Move requires indices and to, or a from/to range and at")
+    end
+    local idx, set = selected_indices()
+    local moving = {}
+    for _, i in ipairs(idx) do moving[#moving + 1] = entries[i + 1] end
     local rest = {}
     for i, e in ipairs(entries) do if not set[i] then rest[#rest + 1] = e end end
-    local at = a.to or fail("'to' (destination index) is required")
-    at = math.max(0, math.min(at, #rest))
+    local at = a.at or a.to or fail("'to' (destination index) is required")
+    if at < 0 or at > #rest then fail("Palette destination out of range (0..%d)",#rest) end
     for k = #moving, 1, -1 do table.insert(rest, at + 1, moving[k]) end
     entries = rest
   elseif act == "sort" or act == "reverse" then
@@ -3655,8 +3797,8 @@ handler("palette_edit", true, function(a)
     local seenColor, kept = {}, {}
     for _, e in ipairs(entries) do
       local key = e.color.rgbaPixel
-      if seenColor[key] == nil then
-        seenColor[key] = e.old
+      if e.old == transparent or seenColor[key] == nil then
+        if e.old ~= transparent then seenColor[key] = e.old end
         kept[#kept + 1] = e
       else
         removedMap[e.old] = seenColor[key]
@@ -3930,6 +4072,7 @@ function MCP.start_events()
   local function watch(spr)
     if not spr or watched[spr.id] then return end
     watched[spr.id] = spr.events:on("change", function(ev)
+      if pending_save and pending_save.id == spr.id then pending_save = nil end
       log_event("sprite_change", { sprite = spr.isValid and spr.filename or nil, fromUndo = ev and ev.fromUndo or nil })
     end)
   end

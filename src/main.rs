@@ -116,7 +116,10 @@ impl Catalog {
 
     fn read_only(&self, name: &str, args: &Value) -> bool {
         // Dispatch happens only after validation, including every nested step.
-        let query = |tool: &str| {
+        let query = |tool: &str, fields: &Value| {
+            if tool == "draw" && fields["measureOnly"] == true {
+                return true;
+            }
             self.tools
                 .iter()
                 .find(|t| t.name == tool)
@@ -129,11 +132,11 @@ impl Catalog {
                     op["tool"]
                         .as_str()
                         .and_then(|key| key.split_once('.'))
-                        .is_some_and(|(group, _)| query(group))
+                        .is_some_and(|(group, _)| query(group, &op["args"]))
                 })
             });
         }
-        query(name)
+        query(name, args)
     }
 
     fn resolve(&self, name: &str, mut args: Value) -> Result<(String, Value)> {
@@ -306,6 +309,23 @@ async fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_measurement_is_read_only_unless_another_step_writes() -> Result<()> {
+        let catalog = Catalog::new()?;
+        let measure = json!({"tool":"draw.text","args":{"text":"X","measureOnly":true}});
+        let draw = json!({"tool":"draw.text","args":{"text":"X"}});
+        let (_, args) = catalog.resolve(
+            "draw",
+            json!({"operation":{"kind":"text","text":"X","measureOnly":true}}),
+        )?;
+        assert!(catalog.read_only("draw", &args));
+        for (steps, expected) in [(json!([measure]), true), (json!([measure, draw]), false)] {
+            let (_, args) = catalog.resolve("apply_batch", json!({"operations":steps}))?;
+            assert_eq!(catalog.read_only("apply_batch", &args), expected);
+        }
+        Ok(())
+    }
+
     #[test]
     fn contract() {
         let c = Catalog::new().unwrap();

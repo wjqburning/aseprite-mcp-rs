@@ -2957,6 +2957,10 @@
                 "toFrame": {
                   "type": "integer",
                   "minimum": 1
+                },
+                "overwrite": {
+                  "type": "boolean",
+                  "description": "Allow a move to replace an occupied destination cel. Defaults to false."
                 }
               },
               "additionalProperties": false,
@@ -2966,7 +2970,7 @@
               "x-handler": "update_cel"
             },
             {
-              "description": "Copies a cel's image to another layer/frame (and optionally another open sprite).",
+              "description": "Copy a cel's image to another layer or frame, optionally from another sprite. Indexed destinations require matching colors in their palette. Transparency is mapped separately.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -4026,7 +4030,7 @@
                 },
                 "measureOnly": {
                   "type": "boolean",
-                  "description": "Only return the text size, draw nothing"
+                  "description": "Return the text size without drawing or saving the document."
                 }
               },
               "additionalProperties": false,
@@ -5208,7 +5212,7 @@
                 "at": {
                   "type": "integer",
                   "minimum": 0,
-                  "description": "insert/ramp: target index (default end)"
+                  "description": "Target index for insert/ramp (default end). Required destination for moving a from/to range."
                 },
                 "indices": {
                   "type": "array",
@@ -5216,7 +5220,7 @@
                     "type": "integer",
                     "minimum": 0
                   },
-                  "description": "remove/move: entries to act on"
+                  "description": "Distinct indices for remove/move. For move use to as the final starting index. Omit indices for a from/to range."
                 },
                 "from": {
                   "type": "integer",
@@ -5226,7 +5230,7 @@
                 "to": {
                   "type": "integer",
                   "minimum": 0,
-                  "description": "Range end, or the destination index for move"
+                  "description": "Inclusive range end, or destination for move with explicit indices."
                 },
                 "by": {
                   "type": "string",

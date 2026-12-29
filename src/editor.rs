@@ -265,8 +265,27 @@ impl Editor {
             a = json!({"sprite":sprite,"file":info["filename"]});
         }
         let handler = if closing { "save_sprite" } else { name };
-        let writes = writes::Writes::begin(handler, &mut a, mode == "batch" && !read_only)?;
-        let saved = writes.verify(handler, self.invoke(handler, mode, &a, read_only).await?)?;
+        let writes = writes::Writes::begin(handler, &mut a, mode == "live", read_only)?;
+        let mut saved = writes.verify(handler, self.invoke(handler, mode, &a, read_only).await?)?;
+        if let Some(token) = saved.as_object_mut().and_then(|o| o.remove("pendingSave")) {
+            // Only acknowledge the live save after publication. Never save back
+            // through a staging file that may now be linked to a published file.
+            let dir = tempfile::tempdir().context("Files written, cannot finalize live tab")?;
+            let request = json!({"token":token,"dir":dir.path()});
+            let mut reply = self
+                .invoke("finish_save", mode, &request, false)
+                .await
+                .context("Files written but live tab could not be marked saved")?;
+            let summary = reply["result"].take();
+            if handler == "save_sprite" {
+                saved["result"]["sprite"] = summary;
+            } else {
+                saved["result"]
+                    .as_object_mut()
+                    .context("missing sprite info")?
+                    .extend(summary.as_object().context("missing saved sprite")?.clone());
+            }
+        }
         if closing {
             // Re-check isModified in Lua, even if a caller also sent discardChanges.
             return Ok(present(

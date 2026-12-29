@@ -190,7 +190,7 @@ impl Writes {
         })
     }
 
-    pub fn begin(name: &str, a: &mut Value, may_write_back: bool) -> Result<Self> {
+    pub fn begin(name: &str, a: &mut Value, live: bool, read_only: bool) -> Result<Self> {
         let mut w = Self::default();
         let fields: &[&str] = match name {
             "export_sprite_sheet" => &["textureFilename", "dataFilename"],
@@ -210,7 +210,7 @@ impl Writes {
                     || (matches!(
                         name,
                         "save_sprite" | "new_sprite" | "duplicate_sprite" | "import_sprite_sheet"
-                    ) && !output::native(path));
+                    ) && (live || !output::native(path)));
                 let target = w.target(path, staged)?;
                 if let Some(first) = w.outputs.first() {
                     distinct(&first.path, &target.path)?;
@@ -224,7 +224,8 @@ impl Writes {
                 w.outputs.push(target);
             }
         }
-        if may_write_back
+        if !live
+            && !read_only
             && fields.is_empty()
             && a["save"] != false
             && let Some(p) = a["filename"].as_str().or_else(|| a["sprite"].as_str())
@@ -291,13 +292,31 @@ impl Writes {
 }
 
 #[test]
+fn live_native_save_requires_a_staged_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("doc.aseprite");
+    fs::write(&file, b"original")?;
+    let mut args = json!({"file":file});
+    let writes = Writes::begin("save_sprite", &mut args, true, false)?;
+    let stage = Path::new(args["_stage"]["file"].as_str().unwrap());
+    assert_ne!(stage, file);
+    fs::write(stage, b"incomplete")?;
+    let err = writes
+        .verify("save_sprite", json!({"pendingSave":stage}))
+        .unwrap_err();
+    assert!(err.to_string().contains("invalid or incomplete"));
+    assert_eq!(fs::read(file)?, b"original");
+    Ok(())
+}
+
+#[test]
 fn reject_truncated_sequence_before_publication() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("out.png");
     let first = dir.path().join("out1.png");
     fs::write(&first, b"original")?;
     let mut args = json!({"file":file});
-    let writes = Writes::begin("export", &mut args, false)?;
+    let writes = Writes::begin("export", &mut args, false, false)?;
     let stage = Path::new(args["_stage"]["file"].as_str().unwrap());
     fs::write(stage.with_file_name("out1.png"), b"new")?;
     let err = writes
@@ -332,7 +351,7 @@ fn verify_write_not_just_presence() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("out.aseprite");
     std::fs::write(&file, b"old")?;
-    let w = Writes::begin("save_sprite", &mut json!({"file":file}), true)?;
+    let w = Writes::begin("save_sprite", &mut json!({"file":file}), false, false)?;
     let verify = || w.verify("save_sprite", json!({"result":{"saved":file}}));
     assert!(
         verify()

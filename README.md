@@ -67,7 +67,7 @@ The server bundles six workflows. Each skill guides a sequence of calls and adds
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Upgrading to 0.7.2.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+**Upgrading to 0.7.3.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
 
 **Editing scope.** Live inspections restore the active tab, layer and frame even on failure. Use a unique layer path or index if names repeat. Drawing and clearing respect parent locks. Clearing with `useSelection=true` requires a selection. Use one frame selector per deletion and list each frame once. Moving a single-frame tag's frame moves the tag and its metadata too.
 
@@ -76,6 +76,16 @@ For live editing, call `prepare_editor` (`kind=install_bridge`) and start Asepri
 **Saving files.** The server verifies on-disk changes before reporting a save or closing a tab with `save=true`. Save new tabs to a named file first. Cooperating servers lock the output directory during writes and batch edits. If it is busy, wait for the other operation to finish and recheck the file. Manual edits, raw scripts and other programs can still write independently.
 
 Image sequences and sprite sheets render to temporary directories. The server checks destinations before replacing files and attempts to restore previous files if publication fails. A crash can still interrupt a multi-file write. Use distinct files for the sheet image and JSON. For `filenameFormat`, keep the directory fixed and put frame placeholders in the filename. Batch sheet imports require `saveAs`.
+
+Live saves render a copy first. Only after publication does Aseprite mark the document saved, using a second private save. This requires extra temporary space. If the document changes between these steps, the server reports that the files were written and leaves the newer edits unsaved.
+
+### Editing safeguards in 0.7.3
+
+- Moving a cel with `edit_cels` (`kind=update`, `toFrame`) rejects occupied destinations by default. To intentionally replace the destination, include `overwrite=true` inside `operation`. The same rule applies to `edit_cels.update` in a batch.
+- For duplicate tag and slice names, use a one-based index where supported or rename the item. Tag ranges must be ordered. Merging checks locks on both layers and their children. Flattening requires unlocked layers.
+- `draw.text` with `measureOnly=true` only measures text. A measurement-only batch also leaves files untouched. Drawing pixels into an empty frame takes one undo step.
+- Indexed cel copies match colors exactly and preserve the transparent index separately. Add missing destination colors before copying. Palette deduplication keeps the transparent slot distinct. Removal excludes that slot from replacement colors and rejects removing it directly.
+- For `edit_palette` (`kind=entries`, `action=move`), pass distinct zero-based `indices` with destination `to`, or an inclusive `from` and `to` range with destination `at`. The destination is the first index of the moved block in the final palette.
 
 ### Environment variables
 
