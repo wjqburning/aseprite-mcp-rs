@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.9.0)
+
+- Added opt-in `backend=session` for 29 tools. Keep a headless Aseprite canvas, selection and undo history across calls. Save explicitly. `auto` still selects Live or Batch.
+- Added native recovery drafts, stale handle checks, disk conflict detection and protection for open documents. Creating or saving over an unrelated file now requires `overwrite=true`.
+- Fixed a Unix directory lock that could outlive a write during concurrent process launches.
+- Added a [reproducible preview benchmark](docs/benchmark.md) and a two-client stress test.
+- Retained all 42 tool names and Bridge 0.2.0 compatibility. Updated the six bundled skills for Session.
+
 ## [0.8.0](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.8.0)
 
 - Added a native Windows x64 server, private bridge permissions and verified ZIP packaging. Routine CI runs on Linux and Windows. Manual and release builds also test both Mac architectures.

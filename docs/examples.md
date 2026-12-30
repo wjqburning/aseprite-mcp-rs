@@ -1,4 +1,4 @@
-# Aseprite MCP examples
+# Aseprite MCP RS examples
 
 [Home](../README.md) · [Guide](guide.md) · [Tests](testing.md) · [简体中文](examples.zh-CN.md)
 

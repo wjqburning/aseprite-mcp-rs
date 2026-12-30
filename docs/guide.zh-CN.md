@@ -9,18 +9,49 @@ Rust 负责 stdio、参数校验、批处理、实时连接和图片预览，Lua
 | `backend` | 使用场景 | 行为 |
 | --- | --- | --- |
 | `batch` | 按路径编辑文件 | 每次调用启动无界面编辑器，默认保存修改。支持 `save` 的工具可传 `false`。选区、撤销历史和界面状态不会跨调用保留。 |
+| `session` | 后台持续编辑一张画布 | 每次将句柄传给 `sprite`，显式保存。 |
 | `live` | 编辑已打开的文档，包括未保存的修改 | 需要连接 Aseprite MCP Bridge。需要确保操作作用于打开的画布时，明确指定此模式。 |
 | `auto`（默认） | 自动选择可用模式 | 优先使用已连接的编辑器，否则使用批处理。 |
 
 实时编辑时，先调用 `prepare_editor`（`kind=install_bridge`） 再启动 Aseprite，或直接调用 `prepare_editor`（`kind=launch`） 完成这两步。只有这两项操作会尝试安装缺失的扩展，已有不同版本时会报错。首次使用可能需要在 Aseprite 中确认权限，然后调用 `get_status` 检查 `live.connected` 是否为 `true`。
 
-**升级到 0.8.0。** 已安装桥接扩展 0.2.0 的用户可以直接沿用。如果扩展版本更早，请退出 Aseprite，将旧的 `aseprite-mcp-bridge` 文件夹移到扩展目录之外备份，再调用 `prepare_editor`（`kind=launch`）。42 个工具名和 6 个 Skills 保持不变。
+**升级到 0.9.0。** 已安装桥接扩展 0.2.0 的用户可以直接沿用。如果扩展版本更早，请退出 Aseprite，将旧的 `aseprite-mcp-bridge` 文件夹移到扩展目录之外备份，再调用 `prepare_editor`（`kind=launch`）。42 个工具名保持不变。若单独安装过 6 个技能，请同步更新。
 
 **可选的 mcp-lazy 启动方式**　运行 `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`。切换旧版服务前先核对占用端口的客户端和会话。同一端口只能由一个服务监听。
 
 **只接入可信客户端。** 服务可执行 Lua 和编辑器命令、读写本机文件及使用剪贴板。工作目录不提供沙箱隔离。加载代码前，本机桥接会检查主机和来源，并通过扩展目录内的私有文件交换一次性凭据。该目录必须归当前用户所有，且不能允许同组或其他用户写入。能访问当前用户账户的进程仍在信任范围内。仅处理文件时建议设置 `ASEPRITE_MCP_PORT=0`。
 
 **应用偏好设置**。先用 `inspect_editor` 读取当前值。若希望下次启动时保留修改，请用 `set_preference` 指定 `backend=live`，然后正常退出编辑器。批处理进程退出后不会保留应用偏好的修改。
+
+## 安全保存
+
+从 v0.9.0 起， `create_sprite` 和 `save_sprite` 默认拒绝覆盖其他文件，包括编号副本。确定要替换时，在顶层传 `overwrite=true`。保存当前关联文件无需此参数。此参数无法绕过已打开文档保护、磁盘版本检查和当前配置的恢复目录保护。上述限制适用于托管文件工具。自定义 Lua 和 CLI 命令可以直接访问文件系统。
+
+Batch 的 `edit_metadata` 只允许将 `filename` 写回原路径或写到新路径。要替换其他文件，请用 `save_sprite` 并明确传入 `overwrite=true`。自定义属性、动画锚点和事件支持撤销和重做。未保存时，Live 和 Session 会阻止直接关闭。
+
+原生元数据的每个字符串最多 65,535 个 UTF-8 字节，不允许包含空字符（NUL）。复制图层自动生成的名称也受此限制。画布和 cel 图像的宽高范围为 1–65,535，cel 坐标范围为 −32,768 到 32,767。调整画布可能导致 cel 越界，此时操作会回滚。像素宽高比分量范围为 1–255，网格原点和宽高分别遵循 cel 坐标和尺寸范围。
+
+## 常驻无头会话
+
+从 v0.9.0 起可用。每条 MCP 连接最多使用一个无头 Aseprite 进程和一张画布，无需桥接扩展。`auto` 不会自动选择 Session。请保持连接，将下例中的 `HANDLE` 换成首次返回的 `handle`。编辑已有完整文档时，也可从 `open_sprite` 开始。
+
+```jsonl
+{"name":"create_sprite","arguments":{"backend":"session","operation":{"kind":"blank","width":16,"height":16}}}
+{"name":"draw","arguments":{"backend":"session","sprite":"HANDLE","operation":{"kind":"pixels","pixels":[{"x":1,"y":2,"color":"#ff0044"}]}}}
+{"name":"preview","arguments":{"backend":"session","sprite":"HANDLE","operation":{"kind":"png"}}}
+{"name":"save_sprite","arguments":{"backend":"session","sprite":"HANDLE","file":"example.aseprite"}}
+{"name":"close_sprite","arguments":{"backend":"session","sprite":"HANDLE"}}
+```
+
+- 使用新的目标路径。编辑保留在内存中，调用 `save_sprite` 正式保存。有关联文件时也可以用 `close_sprite` 并传 `save=true`。传 `discardChanges=true` 放弃修改前先确认。关闭画布后句柄失效，空闲五分钟后回收空进程。只要画布仍打开，保存后也会保留选区和撤销历史。
+- 29 个工具支持 Session，具体操作见工具描述。脚本、任意命令及滤镜、界面和偏好设置、剪贴板、只打开首帧、跨文档编辑等操作请另用 Batch 或 Live。每次向进程发送请求和接收回复各限 32 MiB，单次通信沿用批处理超时。
+- 编辑成功后，服务在 `ASEPRITE_USER_DIR/aseprite-mcp-recovery` 下替换私有恢复副本。`apply_batch` 每批只写一次。正式保存或明确放弃修改会清理当前草稿，导出或保存副本会保留草稿。请预留新旧两份副本所需的空间。
+- 查询结果过大时，可用同一句柄缩小区域后重查。编辑返回 `resultOmitted` 时操作已经生效，请先检查画布。
+- 收到 `recoveryWarning` 时操作已经执行，请勿重放。检查 `get_status.session.draft` 和 `recoveryError`。草稿被外部修改后，下一次编辑会保留外部文件并另建副本。如果恢复存储不可用，请立即另存到新路径。空白画布无法建立首份草稿时会回滚创建。
+- 进程崩溃或连接断开后，在 `get_status` 的 `session.recoveryFiles` 中按句柄和最后报告的草稿后缀定位副本。列表最多显示当前配置目录中的 100 个文件，可能包含其他连接正在使用的草稿。用 `manage_snapshots`，传 `backend=batch`、`action=restore`、草稿路径 `file` 和新路径 `out`，再打开恢复的文件。仅恢复最近完成的副本，选区、撤销历史和执行中的改动可能丢失。取消请求后，已发出的操作仍可能完成。取消或超时后先核对文件和画布再决定是否重试。
+- 文件保护覆盖当前服务的 Session 和已连接的 Live 标签页。断开连接的界面和其他客户端的未保存内容不可见。多客户端请选不同的输出路径。磁盘版本冲突时请重新打开或另存新文件。
+
+使用 `edit_selection` 的 `modify` 操作时，`move_bounds` 只移动选区边界，`move_content` 移动透明图层上的选中像素和选区。源选区必须在画布内。使用 `wrap=true` 时选区固定，像素在内部循环移动。若循环移动会跨过不规则选区边界，操作会被拒绝。
 
 ## 环境变量
 

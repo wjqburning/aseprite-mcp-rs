@@ -9,18 +9,49 @@ Rust handles stdio, argument validation, batch jobs, the live connection, and im
 | `backend` | When to use it | What happens |
 | --- | --- | --- |
 | `batch` | Edit a file by path | Each call starts a headless editor. Edits save by default. Tools that accept `save` can take `false`. Selections, undo history, and UI state end with the call. |
+| `session` | Iterate on one headless canvas | Pass the handle as `sprite` on each call and save explicitly. |
 | `live` | Edit an open document, including unsaved changes | Requires a connected Aseprite MCP Bridge. Use this mode when the call must reach the open canvas. |
 | `auto` (default) | Use whichever backend is available | Prefers a connected editor and otherwise runs in batch mode. |
 
 For live editing, call `prepare_editor` (`kind=install_bridge`) and start Aseprite, or call `prepare_editor` (`kind=launch`) to do both. Only those two operations attempt to install a missing extension. They refuse to overwrite a different version. Approve any required permissions in Aseprite on first use, then check that `get_status` reports `live.connected` as `true`.
 
-**Upgrading to 0.8.0.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. The 42 tool names and six skills are unchanged.
+**Upgrading to 0.9.0.** Keep Bridge 0.2.0 if installed. For older bridges, quit Aseprite, move the previous `aseprite-mcp-bridge` folder outside the extensions directory as a backup, then run `prepare_editor` with `kind=launch`. All 42 tool names remain available. Refresh the six skills if you installed them separately.
 
 **Optional mcp-lazy launcher.** Use `mcp-lazy run --idle-timeout 0 -- /absolute/path/to/aseprite-mcp-rs`. Before replacing an older installation, check which client and session own the bridge port. Only one server can listen on a given port.
 
 **Use trusted clients only.** The server can run Lua and editor commands, access local files, and use the clipboard. The working directory provides no sandbox. Before loading code, the loopback bridge checks the host and origin and exchanges one-time proofs through a private file in the extension directory. The directory must belong to you and deny group and other writes. Processes with access to your account remain trusted. For file-only work, set `ASEPRITE_MCP_PORT=0`.
 
 **Application preferences.** Read the current setting with `inspect_editor` first. To keep a change across sessions, use `set_preference` with `backend=live` and quit the editor normally. A batch process discards application preferences on exit.
+
+## Saving safely
+
+Starting in v0.9.0, `create_sprite` and `save_sprite` refuse to replace unrelated files by default, including numbered copies. Pass `overwrite=true` at the top level only when replacement is intended. An ordinary save to the associated file needs no flag. The flag cannot override open tabs, a disk revision conflict or protection of the profile's recovery folder. This policy covers managed file tools. Custom Lua and CLI commands have direct filesystem access.
+
+Batch `edit_metadata` can write `filename` to the source or a new path. To replace another file, use `save_sprite` with `overwrite=true`. Custom properties, anchors and events participate in undo, redo and unsaved-close protection in Live and Session.
+
+Native metadata strings, including generated layer names and serialized tracks, must fit in 65,535 UTF-8 bytes and cannot contain NUL. Canvas and cel image dimensions must be 1–65,535. Cel coordinates must be −32,768 to 32,767. A canvas change that moves a cel outside that range rolls back. Pixel ratio components must be 1–255. Grid origins and dimensions follow the same limits as cel positions and sizes.
+
+## Headless session
+
+Available since v0.9.0. One MCP connection owns at most one headless Aseprite process and one document. No bridge is needed. `auto` never selects a session. Keep the same connection and replace `HANDLE` below with the first reply's `handle`. Alternatively start with `open_sprite` and a complete file.
+
+```jsonl
+{"name":"create_sprite","arguments":{"backend":"session","operation":{"kind":"blank","width":16,"height":16}}}
+{"name":"draw","arguments":{"backend":"session","sprite":"HANDLE","operation":{"kind":"pixels","pixels":[{"x":1,"y":2,"color":"#ff0044"}]}}}
+{"name":"preview","arguments":{"backend":"session","sprite":"HANDLE","operation":{"kind":"png"}}}
+{"name":"save_sprite","arguments":{"backend":"session","sprite":"HANDLE","file":"example.aseprite"}}
+{"name":"close_sprite","arguments":{"backend":"session","sprite":"HANDLE"}}
+```
+
+- Use a fresh save path. Edits stay in memory. Use `save_sprite` or close an associated document with `save=true`. Confirm before closing with `discardChanges=true`. After closing, the handle expires and an empty worker exits after five idle minutes. Open canvases keep their selections and undo history even after saving.
+- The catalog lists 29 tools supporting Session. Some operations are restricted. Scripts, arbitrary commands and filters, UI or preference changes, clipboard access, partial opens and cross-document edits are unavailable. Use Batch or Live separately for those operations. Session requests and responses are limited to 32 MiB each and each worker exchange uses the batch timeout.
+- Successful edits replace a private native recovery copy under `ASEPRITE_USER_DIR/aseprite-mcp-recovery` (one per transaction for `apply_batch`). Saving the document or deliberately discarding edits removes its current draft. Exports and save-as-copy keep it. Allow space for both the previous and next copy.
+- An oversized query returns an error. Request a smaller region on the same handle. If an edit returns `resultOmitted`, it already ran. Inspect the canvas before continuing.
+- A `recoveryWarning` means the operation ran. Do not replay it. Check `get_status.session.draft` and `recoveryError`. If a draft changed externally, the next edit writes a fresh copy and preserves the replacement. If recovery storage fails, save to a fresh file immediately. A blank canvas that cannot create its first draft is rolled back.
+- After a crash or disconnect, look at `get_status` → `session.recoveryFiles` (up to 100 files in the profile, possibly including other active connections). Match the handle and any replacement suffix against the last reported draft. Use `manage_snapshots` with `backend=batch`, `action=restore`, the draft as `file` and a fresh `out`, then open that file. This restores the last completed copy. Undo history, selections and in-flight changes are not recoverable. Inspect the file and canvas before retrying a cancelled or timed-out edit. Dispatched requests can finish after cancellation.
+- File protection covers this server's Session and connected Live tabs. A disconnected GUI or another connection's in-memory changes are invisible. Use different destinations across clients. Reopen after a disk version conflict or save to a new path.
+
+For `edit_selection` with `kind=modify`, use `move_bounds` to move the mask alone or `move_content` to move pixels and the mask on a transparent image layer. Start with the selection inside the canvas. With `wrap=true` pixels cycle inside the fixed selection. Moves that would cross an irregular mask boundary are rejected.
 
 ## Environment variables
 

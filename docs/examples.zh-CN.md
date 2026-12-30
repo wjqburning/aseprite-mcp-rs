@@ -1,4 +1,4 @@
-# Aseprite MCP 调用示例
+# Aseprite MCP RS 调用示例
 
 [首页](../README.zh-CN.md) · [使用指南](guide.zh-CN.md) · [测试](testing.zh-CN.md) · [English](examples.md)
 

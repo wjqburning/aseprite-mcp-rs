@@ -1,4 +1,4 @@
-# 安装与客户端配置
+# Aseprite MCP RS 安装与客户端配置
 
 [首页](../README.zh-CN.md) · [编辑指南](guide.zh-CN.md) · [English](clients.md)
 
@@ -6,12 +6,12 @@
 
 | 平台 | 压缩包目标名称 | 验证范围 |
 | --- | --- | --- |
-| macOS，Apple 芯片 | `aarch64-apple-darwin` | 使用 Aseprite 1.3.18.7 验证过批处理和实时编辑 |
+| macOS，Apple 芯片 | `aarch64-apple-darwin` | 使用 Aseprite 1.3.18.7 验证过批处理、常驻无头会话和实时编辑 |
 | macOS，Intel 芯片 | `x86_64-apple-darwin` | CI 编译和测试服务，未运行 Aseprite |
 | Linux，x86-64 | `x86_64-unknown-linux-gnu` | CI 使用 Ubuntu 24.04 和 glibc，未运行 Aseprite |
 | Windows，x64 | `x86_64-pc-windows-msvc` | 原生 CI 使用模拟编辑器和桥接客户端测试 |
 
-请单独安装 Aseprite。Windows 原生支持和预编译包从 v0.8.0 开始提供。从同一个 [Release](https://github.com/wjqburning/aseprite-mcp-rs/releases) 下载对应平台的压缩包和 `.sha256` 文件，用实际文件名替换示例，也可以[从源码构建](../README.zh-CN.md#快速上手)。macOS 和 Linux 可用以下命令。
+请单独安装 Aseprite。Windows 原生支持和预编译包从 v0.8.0 开始提供。从同一个 [Release](https://github.com/wjqburning/aseprite-mcp-rs/releases) 下载对应平台的压缩包和 `.sha256` 文件，用实际文件名替换示例，也可以[从源码构建](../README.zh-CN.md#从源码构建)。macOS 和 Linux 可用以下命令。
 
 ```sh
 archive=aseprite-mcp-rs-vX.Y.Z-aarch64-apple-darwin.tar.gz
@@ -83,4 +83,4 @@ claude mcp get aseprite-mcp
 
 调用 `get_status`，核对 `executable` 路径和 `batch.version`。若找不到 Aseprite，在服务的环境变量里将 `ASEPRITE_PATH` 指向 Aseprite 可执行文件。macOS 上该路径以 `Aseprite.app/Contents/MacOS/aseprite` 结尾。
 
-使用[实时编辑](guide.zh-CN.md#批处理和实时编辑)时，同一桥接端口只能有一个服务监听。其他仅需批处理的客户端可设 `ASEPRITE_MCP_PORT=0`。操作未保存画布前请确认 `live.connected` 为真。
+使用[实时编辑](guide.zh-CN.md#批处理和实时编辑)时，同一桥接端口只能有一个服务监听。其他仅需批处理或常驻无头会话的客户端可设 `ASEPRITE_MCP_PORT=0`。操作未保存画布前请确认 `live.connected` 为真。

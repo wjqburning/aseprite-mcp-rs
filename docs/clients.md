@@ -1,4 +1,4 @@
-# Installation and MCP clients
+# Aseprite MCP RS installation and client setup
 
 [Home](../README.md) · [Editing guide](guide.md) · [简体中文](clients.zh-CN.md)
 
@@ -6,12 +6,12 @@
 
 | Platform | Archive target | Verification |
 | --- | --- | --- |
-| macOS, Apple Silicon | `aarch64-apple-darwin` | Real batch and live tests with Aseprite 1.3.18.7 |
+| macOS, Apple Silicon | `aarch64-apple-darwin` | Real batch, session and live tests with Aseprite 1.3.18.7 |
 | macOS, Intel | `x86_64-apple-darwin` | CI builds and tests the server without Aseprite |
 | Linux, x86-64 | `x86_64-unknown-linux-gnu` | CI uses Ubuntu 24.04 with glibc, without Aseprite |
 | Windows, x64 | `x86_64-pc-windows-msvc` | Native CI tests with a simulated editor and bridge peer |
 
-Install Aseprite separately. Native Windows support and prebuilt packages start with v0.8.0. Download your archive and its `.sha256` file from the same [release](https://github.com/wjqburning/aseprite-mcp-rs/releases). Substitute the actual filename below or [build from source](../README.md#quick-start). On macOS or Linux use the following commands.
+Install Aseprite separately. Native Windows support and prebuilt packages start with v0.8.0. Download your archive and its `.sha256` file from the same [release](https://github.com/wjqburning/aseprite-mcp-rs/releases). Substitute the actual filename below or [build from source](../README.md#build-from-source). On macOS or Linux use the following commands.
 
 ```sh
 archive=aseprite-mcp-rs-vX.Y.Z-aarch64-apple-darwin.tar.gz
@@ -83,4 +83,4 @@ Open the [MCP server settings](https://antigravity.google/docs/mcp/). Edit the g
 
 Call `get_status`. Check the `executable` path and `batch.version`. If discovery fails, set `ASEPRITE_PATH` to the Aseprite executable in the server environment. On macOS the path ends in `Aseprite.app/Contents/MacOS/aseprite`.
 
-For [live editing](guide.md#batch-and-live-editing), only one server can listen on the bridge port at a time. Set `ASEPRITE_MCP_PORT=0` for other clients that only need batch mode. Check `live.connected` before working with unsaved edits.
+For [live editing](guide.md#batch-and-live-editing), only one server can listen on the bridge port at a time. Set `ASEPRITE_MCP_PORT=0` for other clients that only need Batch or Session. Check `live.connected` before working with unsaved edits.

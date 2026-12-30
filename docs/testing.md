@@ -1,8 +1,10 @@
-# Testing aseprite-mcp-rs
+# Testing Aseprite MCP RS
 
 [Home](../README.md) · [Guide](guide.md) · [Examples](examples.md) · [简体中文](testing.zh-CN.md)
 
 ## Coverage
+
+**v0.9.0** was tested with a local build of Aseprite 1.3.18.7 on Apple Silicon. The 29 Session tools and 36 Batch and setup tools overlap. See the [benchmark and reproduction steps](benchmark.md). Separate Live runs during development covered Session coexistence, file conflicts and three reconnects. One Live Paper2D event count or frame duration assertion failed once and passed on ten consecutive repeats. The cause remains unknown. Final automated checks use a simulated bridge peer and leave user windows, preferences and clipboard untouched.
 
 **v0.8.0** passed batch and live checks with Aseprite 1.3.18.7 on macOS. The suite covered 89 original operations and successful calls to 40 tools. Three reconnects preserved an unsaved pixel. The two tools below were tested for rejection of invalid requests only, to avoid changing personal settings or clipboard contents.
 
@@ -47,6 +49,16 @@ python3 tests/acceptance.py --live --lazy --server "$HOME/.local/bin/mcp/aseprit
 ```
 
 If Aseprite is closed, add `--launch` to a live test to exercise startup. With existing tabs in an idle editor, `--preserve-open` runs on temporary canvases and checks that the original document summaries and active tab are restored. Use a dedicated idle session for mcp-lazy tests. If the port is busy, identify the owning session before proceeding.
+
+## Headless session
+
+Live and Session share checks for metadata undo, unsaved-close protection, saved values and rollback of out-of-range canvas edits. The headless suite also verifies generated layer names and mask and pixel movement in RGB, grayscale and indexed sprites. The stress run interleaves metadata edits, selection moves and rejected resizes with ordinary drawing.
+
+Use an empty dedicated GUI for `--live`. To use a separate port, set `ASEPRITE_TEST_PORT` to match that editor's bridge. The suite checks all 29 session tools, rollback, stale handles, crash recovery and protection between editors. It also checks external draft replacement, storage failures, UTF-8 boundaries, overwrite consent, color isolation and preservation of undo history after oversized queries. The stress run uses two independent clients sharing a recovery directory, each issuing 1,000 edit/read pairs with periodic undo, redo, previews and final disk verification. Run without flags for headless regression checks alone.
+
+```sh
+python3 -B tests/headless.py --live --stress
+```
 
 ## Agent skills
 
