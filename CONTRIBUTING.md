@@ -22,3 +22,5 @@ Changes to the tool catalog, Lua runtime or bridge also need [editor checks](doc
 Pushes to `main` and `feature/**` and pull requests test Linux and Windows x64. Use **Run workflow** on [CI](https://github.com/wjqburning/aseprite-mcp-rs/actions/workflows/ci.yml) for all [four targets](docs/clients.md#platforms) without publishing. On Windows use Git Bash and `python` for Python commands. Packaging writes a Windows ZIP or Unix tarball and a SHA-256 file to `target/packages/` and exercises the extracted server.
 
 Only publication of a GitHub Release with a tag matching `v<package version>` triggers asset uploads. All targets must pass first. The workflow does not create tags or releases, overwrite existing assets, or distribute Aseprite.
+
+Full CI also assembles a [cross-platform MCPB](docs/registry.md) from the four native archives. Publishing to the official MCP Registry requires a separate manual workflow with publication explicitly enabled.

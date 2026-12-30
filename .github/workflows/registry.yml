@@ -1,0 +1,47 @@
+name: Publish existing MCPB to MCP Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag containing the verified MCPB
+        required: true
+        type: string
+      publish:
+        description: Publish to the public MCP Registry after validation
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  registry:
+    if: github.ref == 'refs/heads/main' && github.repository == 'wjqburning/aseprite-mcp-rs'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check published assets and registry metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName |
+            jq -e --arg tag "$TAG" '(.tagName == $tag) and (.isDraft == false) and (.isPrerelease == false)'
+          gh release download "$TAG" --dir packages -p "aseprite-mcp-rs-$TAG.mcpb" -p "aseprite-mcp-rs-$TAG.mcpb.sha256" -p server.json
+          python3 -B scripts/mcpb.py "$TAG" packages
+          bash scripts/registry-validator.sh
+          "$RUNNER_TEMP/mcp-publisher" validate packages/server.json --offline
+      - name: Publish using GitHub OIDC
+        if: inputs.publish
+        run: |
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish packages/server.json
