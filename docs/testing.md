@@ -50,6 +50,10 @@ python3 tests/acceptance.py --live --lazy --server "$HOME/.local/bin/mcp/aseprit
 
 If Aseprite is closed, add `--launch` to a live test to exercise startup. With existing tabs in an idle editor, `--preserve-open` runs on temporary canvases and checks that the original document summaries and active tab are restored. Use a dedicated idle session for mcp-lazy tests. If the port is busy, identify the owning session before proceeding.
 
+## Edit feedback
+
+Run `python3 -B tests/feedback.py --live --stress` with an empty dedicated editor. Omit `--live` for Batch and Session only. Use `--server /path/to/entry` to check an installed launcher. The script checks all 15 feedback tools and compares a single edit and a transaction against three separate reads, including byte-for-byte PNG equality. It also exercises rejected inputs, failed steps, failed feedback, save boundaries and undo/redo. Stress mode adds 100 alternating single and batch edits per backend.
+
 ## Headless session
 
 Live and Session share checks for metadata undo, unsaved-close protection, saved values and rollback of out-of-range canvas edits. The headless suite also verifies generated layer names and mask and pixel movement in RGB, grayscale and indexed sprites. The stress run interleaves metadata edits, selection moves and rejected resizes with ordinary drawing.

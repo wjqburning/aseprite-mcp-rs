@@ -382,6 +382,7 @@ impl Editor {
             || matches!(handler, "export" | "export_sprite_sheet" | "save_palette")
             || (handler == "select" && a["action"] == "save")
             || (handler == "save_sprite" && a["copy"] == true);
+        let feedback = frames::Feedback::prepare(&mut a)?;
         let mut reply = self.invoke(handler, mode, &a, temporary_inputs).await?;
         let token = reply.as_object_mut().and_then(|o| o.remove("pendingSave"));
         // Never query the worker holding a pending save. A GUI tab may
@@ -449,7 +450,10 @@ impl Editor {
                 .complete(name, &a, temporary_inputs, &mut saved)
                 .await?;
         }
-        Ok(present(saved))
+        Ok(match feedback {
+            Some(feedback) => feedback.finish(saved),
+            None => present(saved),
+        })
     }
     pub async fn invoke(
         &self,

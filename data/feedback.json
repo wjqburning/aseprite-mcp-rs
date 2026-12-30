@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "description": "Optional post-edit feedback from one visible composite frame. Defaults to all three outputs. If feedback.ok is false, the edit ran. Do not replay it.",
+  "additionalProperties": false,
+  "required": ["frame"],
+  "properties": {
+    "frame": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Frame number after the entire edit." },
+    "include": {
+      "type": "array",
+      "items": { "enum": ["preview", "stats", "validate"] },
+      "minItems": 1,
+      "maxItems": 3,
+      "uniqueItems": true
+    },
+    "maxSize": { "type": "integer", "minimum": 64, "maximum": 2048, "description": "Preview only, default 512 px." }
+  }
+}

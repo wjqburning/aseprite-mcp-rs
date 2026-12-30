@@ -168,6 +168,14 @@ class Client:
             value = raw
         if tool == "read_clipboard":
             value.pop("text", None)
+        if "feedback" in args:
+            feedback = value["feedback"]
+            assert value["editApplied"] and feedback["ok"], feedback
+            assert feedback["frame"] == args["feedback"]["frame"]
+            expected = set(args["feedback"].get("include", ["preview", "stats", "validate"]))
+            assert set(feedback) == expected | {"ok", "frame"}
+            if "preview" in expected:
+                assert chunks[0]["mimeType"] == "image/png"
         self.passed.add(tool)
         self.operations.add(f"{tool}.{kind}" if "operation" in args else tool)
         if isinstance(value, dict) and "result" in value:

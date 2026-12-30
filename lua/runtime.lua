@@ -453,6 +453,7 @@ local function remember(spr, input, flat)
 end
 
 local function touch(spr)
+  if MCP.ctx.args.feedback then MCP.ctx.target = MCP.ctx.target or spr end
   MCP.ctx.touched[spr] = true
   return spr
 end
@@ -1310,6 +1311,13 @@ function MCP.dispatch(reqText)
   local resp = { ok = ok2 }
   if ok2 then resp.result = result else resp.error = result; resp.traceback = req.debug and tb or nil end
   if #MCP.ctx.output > 0 then resp.output = MCP.ctx.output end
+
+  -- Capture the edited target before yielding to Live or saving a Batch file.
+  -- A failed inspection must not unwind a committed transaction or skip its save.
+  if ok2 and args.feedback then
+    local captured, data = pcall(MCP.inspect_frames, MCP.ctx.target, args.feedback)
+    if captured then resp.capture = data else resp.captureError = tostring(data) end
+  end
 
   -- Batch mode works on files: write back sprites that a mutating tool touched.
   if ok2 and MCP.mode == "batch" and mutates and args.save ~= false then
@@ -3686,8 +3694,7 @@ local function atlas_tracks(spr, tag, first, last)
 end
 
 -- Render a bounded, gapless atlas in a single editor call.
-handler("inspect_frames", false, function(a)
-  local spr = MCP.sprite(a.sprite)
+function MCP.inspect_frames(spr, a)
   if a.frames and a.tag then fail("Choose frames or tag, not both") end
   if not (a.frames or a.tag or a.frame or a.active) then a.frames = "all" end
   local list = MCP.frame_list(spr, a)
@@ -3733,6 +3740,10 @@ handler("inspect_frames", false, function(a)
   sheet:saveAs(a.out)
   return {width=spr.width, height=spr.height, columns=cols, frames=json.array(list),
           durationsMs=duration, markers=markers, outside=outside, tracks=tracks}
+end
+
+handler("inspect_frames", false, function(a)
+  return MCP.inspect_frames(MCP.sprite(a.sprite), a)
 end)
 
 -- Renders frames to a PNG strip at a.out (the MCP server upscales it for viewing).

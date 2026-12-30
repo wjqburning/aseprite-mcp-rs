@@ -27,6 +27,20 @@
 {"name":"inspect_sprite","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"pixels","format":"hex","rect":{"x":1,"y":2,"width":1,"height":1}}}}
 ```
 
+## 编辑后返回反馈
+
+以下示例使用 `example.aseprite` 的临时副本。Batch、Session 和 Live 均可在 `operation` 或 `operations` 同级传入 `feedback`，按**编辑完成后**的帧号选择一帧。第一条返回全部三项结果，第二条在两个步骤都成功后只返回文字。
+
+```jsonl
+{"name":"draw","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"pixels","pixels":[{"x":3,"y":4,"color":"#4488ff"}]},"feedback":{"frame":1}}}
+{"name":"apply_batch","arguments":{"backend":"batch","sprite":"example.aseprite","operations":[{"tool":"draw.pixels","args":{"pixels":[{"x":4,"y":4,"color":"#4488ff"}]}},{"tool":"draw.pixels","args":{"pixels":[{"x":5,"y":4,"color":"#4488ff"}]}}],"feedback":{"frame":1,"include":["stats","validate"]}}}
+```
+
+- 支持 `draw`、`remove_content`、全部 12 个 `edit_*` 工具和 `apply_batch`，各后端原有操作限制不变。纯文本测量、只读批次和选区操作 `copy`、`copy_merged`、`new_sprite` 不支持反馈。批次子步骤不能指定反馈。
+- `preview` 返回 PNG 图片块。`maxSize` 限制预览长边，范围为 64–2048 像素，默认 512。`stats` 和 `validate` 共用同一张可见图层合成图，按原尺寸分析，最多 8 兆像素。检查涵盖空帧、孤立像素、帧时长和越界图块。跨帧检查请用 `analyze_frames`。
+- 最后一个文字块包含 `result`、`editApplied`、`feedback` 及相关保存或恢复信息。`feedback.ok` 为 false 表示编辑已执行，**不要重做编辑**。查看 `feedback.error` 后单独读取该帧。参数格式错误会在编辑前被拒绝，批次中某一步执行失败会回滚整个事务。
+- 不传 `feedback` 时返回格式不变。Batch 默认保存，传入 `save:false` 时反馈展示进程退出前的临时画布。Live 和 Session 仍需显式保存。
+
 ## 批量编辑与动画检查
 
 继续使用 `example.aseprite`。先增加空白帧、画入像素并标记两帧的手部位置。后续调用会读取锚点、对比帧、检查动画并写出 `example.gif`。

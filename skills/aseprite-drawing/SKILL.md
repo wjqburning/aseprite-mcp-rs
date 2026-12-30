@@ -9,11 +9,12 @@ In grouped calls, put the short `kind` and its fields inside `operation`. Use `i
 
 - Use `draw` with `kind=pixels` for exact samples or a legend and rows for a block. Choose `kind=shapes` for geometry and `kind=text` for lettering. Use `edit_colors` (`kind=outline`) for an edge on one layer. Limit the frame range explicitly when outlining a single pose.
 - Use `set_selection` and `edit_selection` (`kind=modify`) in live or session mode for a persistent selection. For a file-based transform supply `rect` to `edit_selection` (`kind=transform`). Pixels outside the canvas are clipped.
-- Group supported edits in `apply_batch` for one transaction. Put the qualified ID (e.g. `draw.pixels`) in `tool` and the fields in `args`. Put the target and backend on the outer request. Inspect the rendered result with `preview` (`kind=png`) and verify small areas using `inspect_sprite` (`kind=pixels`) on the edited layer.
+- Group supported edits in `apply_batch` for one transaction. Put the qualified ID (e.g. `draw.pixels`) in `tool` and the fields in `args`. Put the target and backend on the outer request.
+- Where supported, add top-level `"feedback":{"frame":1}` for the final composite PNG, pixel stats and single-frame checks. Limit `include` to what you need. If `feedback.ok` is false, the edit already ran. Read the frame separately instead of replaying the edit. Verify individual layer pixels with `inspect_sprite` (`kind=pixels`).
 
 Example for frame 1 of a writable RGB sprite with layer `ink`
 
 ```jsonl
-{"name":"apply_batch","arguments":{"backend":"batch","sprite":"demo.aseprite","operations":[{"tool":"draw.pixels","args":{"layer":"ink","frame":1,"pixels":[{"x":2,"y":5,"color":"#ff3300"}]}},{"tool":"edit_colors.outline","args":{"layer":"ink","frames":[1],"color":"#222222","connectivity":4}}]}}
+{"name":"apply_batch","arguments":{"backend":"batch","sprite":"demo.aseprite","feedback":{"frame":1,"include":["preview","stats"]},"operations":[{"tool":"draw.pixels","args":{"layer":"ink","frame":1,"pixels":[{"x":2,"y":5,"color":"#ff3300"}]}},{"tool":"edit_colors.outline","args":{"layer":"ink","frames":[1],"color":"#222222","connectivity":4}}]}}
 {"name":"inspect_sprite","arguments":{"backend":"batch","sprite":"demo.aseprite","operation":{"kind":"pixels","layer":"ink","frame":1,"format":"hex","rect":{"x":2,"y":5,"width":1,"height":1}}}}
 ```

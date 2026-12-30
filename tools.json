@@ -2321,6 +2321,9 @@
               "x-handler": "flip_rotate"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -2686,6 +2689,9 @@
               "x-handler": "convert_layer"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -2859,6 +2865,9 @@
               "x-handler": "move_frame"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -3146,6 +3155,9 @@
               "x-handler": "link_cels"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -3480,6 +3492,9 @@
               "x-handler": "clear"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -4287,6 +4302,9 @@
               "x-handler": "draw_shapes"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -4657,6 +4675,9 @@
               "x-handler": "generate_outline"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -5077,6 +5098,9 @@
               "x-handler": "transform_selection"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -5341,6 +5365,9 @@
               "x-handler": "palette_edit"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -5859,6 +5886,9 @@
               "x-handler": "delete_slice"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -6256,6 +6286,9 @@
               "x-handler": "animation_events"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -6526,6 +6559,9 @@
               }
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -6892,6 +6928,9 @@
               "x-handler": "tilemap"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -6988,6 +7027,9 @@
           },
           "minItems": 1,
           "maxItems": 64
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,
@@ -7518,6 +7560,9 @@
               "x-handler": "mirror_animation"
             }
           ]
+        },
+        "feedback": {
+          "$ref": "data/feedback.json"
         }
       },
       "additionalProperties": false,

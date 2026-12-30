@@ -66,6 +66,7 @@ struct Catalog {
 impl Catalog {
     fn new() -> Result<Self> {
         let mut tools: Vec<Tool> = serde_json::from_str(include_str!("../tools.json"))?;
+        let feedback: Value = serde_json::from_str(include_str!("../data/feedback.json"))?;
         let mut names = std::collections::HashSet::new();
         let mut handlers = HashMap::new();
         for t in &mut tools {
@@ -76,6 +77,14 @@ impl Catalog {
             ensure!(names.insert(t.name.clone()), "duplicate tool {}", t.name);
             // Keep dispatch metadata local. Only the public names belong in tools/list.
             let schema = std::sync::Arc::make_mut(&mut t.input_schema);
+            // Clients receive self-contained schemas, even when offline.
+            if let Some(field) = schema["properties"].get_mut("feedback") {
+                ensure!(
+                    field["$ref"] == "data/feedback.json",
+                    "unexpected feedback schema"
+                );
+                *field = feedback.clone();
+            }
             let session_capable = schema["properties"]["backend"]["enum"]
                 .as_array()
                 .is_some_and(|modes| modes.iter().any(|mode| mode == "session"));
@@ -198,7 +207,14 @@ impl Catalog {
             {
                 let key = op["tool"].as_str().context("missing tool")?;
                 let fields = &op["args"];
-                for k in ["kind", "sprite", "backend", "save", "fromSprite"] {
+                for k in [
+                    "kind",
+                    "sprite",
+                    "backend",
+                    "save",
+                    "fromSprite",
+                    "feedback",
+                ] {
                     ensure!(
                         fields.get(k).is_none(),
                         "step {} ({key}): {k} cannot override batch scope",
@@ -288,6 +304,19 @@ impl ServerHandler for Server {
             .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
         // Serialize the entire read/edit/save cycle, including the active canvas.
         let read_only = self.catalog.read_only(&request.name, &args);
+        if args.get("feedback").is_some()
+            && (read_only
+                || (name == "selection_edit"
+                    && matches!(
+                        args["action"].as_str(),
+                        Some("copy" | "copy_merged" | "new_sprite")
+                    )))
+        {
+            return Err(ErrorData::invalid_params(
+                "feedback requires an edit on the target sprite",
+                None,
+            ));
+        }
         let call = async {
             let editor = self.editor.clone().lock_owned().await;
             if args["backend"] == "session" {
@@ -369,6 +398,60 @@ mod tests {
             let (_, args) = catalog.resolve("apply_batch", json!({"operations":steps}))?;
             assert_eq!(catalog.read_only("apply_batch", &args), expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn feedback_scope() -> Result<()> {
+        let c = Catalog::new()?;
+        let count = c
+            .tools
+            .iter()
+            .filter(|tool| {
+                let schema = &tool.input_schema["properties"]["feedback"];
+                if schema.is_null() {
+                    return false;
+                }
+                assert!(schema.get("$ref").is_none());
+                assert_eq!(schema["additionalProperties"], false);
+                true
+            })
+            .count();
+        assert_eq!(count, 15);
+        let op = json!({"kind":"pixels","pixels":[{"x":0,"y":0,"color":"#ffffff"}]});
+        for feedback in [
+            json!({}),
+            json!({"frame":0}),
+            json!({"frame":65536}),
+            json!({"frame":1,"include":[]}),
+            json!({"frame":1,"include":["unknown"]}),
+            json!({"frame":1,"include":["stats","stats"]}),
+            json!({"frame":1,"maxSize":2049}),
+            json!({"frame":1,"out":"owned.png"}),
+        ] {
+            assert!(
+                c.resolve("draw", json!({"operation":op,"feedback":feedback}))
+                    .is_err()
+            );
+        }
+        let request = json!({"frame":1,"include":["stats","validate"]});
+        let (_, a) = c.resolve("draw", json!({"operation":op,"feedback":request}))?;
+        assert_eq!(a["feedback"], request);
+        assert!(
+            c.resolve(
+                "inspect_sprite",
+                json!({"operation":{"kind":"info"},"feedback":request})
+            )
+            .is_err()
+        );
+        assert!(
+            c.resolve(
+                "apply_batch",
+                json!({"operations":[{"tool":"draw.pixels",
+            "args":{"pixels":op["pixels"],"feedback":request}}]})
+            )
+            .is_err()
+        );
         Ok(())
     }
 

@@ -20,9 +20,12 @@ pub struct Sequence {
     outside: Vec<bool>,
 }
 fn png(image: &RgbaImage, meta: Value) -> Result<Reply> {
+    Ok(media(meta, "image/png", &encode_png(image)?))
+}
+fn encode_png(image: &RgbaImage) -> Result<Vec<u8>> {
     let mut buf = Cursor::new(Vec::new());
     image.write_to(&mut buf, ImageFormat::Png)?;
-    Ok(media(meta, "image/png", buf.get_ref()))
+    Ok(buf.into_inner())
 }
 fn number(a: &Value, key: &str, def: u32) -> u32 {
     a[key].as_f64().map(|f| f as u32).unwrap_or(def)
@@ -51,6 +54,9 @@ impl Sequence {
     fn load(&self, path: &Path) -> Result<Vec<RgbaImage>> {
         self.check(path)?;
         let src = image::open(path)?.into_rgba8();
+        if self.frames.len() == 1 && self.columns == 1 {
+            return Ok(vec![src]);
+        }
         Ok((0..self.frames.len() as u32)
             .map(|i| {
                 imageops::crop_imm(
@@ -63,6 +69,88 @@ impl Sequence {
                 .to_image()
             })
             .collect())
+    }
+}
+
+// The temporary image belongs to one dispatch, independent of any save path.
+pub(crate) struct Feedback {
+    dir: tempfile::TempDir,
+    options: Value,
+}
+impl Feedback {
+    pub fn prepare(args: &mut Value) -> Result<Option<Self>> {
+        let Some(request) = args.get_mut("feedback") else {
+            return Ok(None);
+        };
+        let task = Self {
+            dir: tempfile::tempdir()?,
+            options: request.take(),
+        };
+        *request = json!({"out":task.path(),"frame":task.options["frame"],"checkBounds":task.wants("validate")});
+        Ok(Some(task))
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("frame.png")
+    }
+
+    fn wants(&self, part: &str) -> bool {
+        self.options["include"]
+            .as_array()
+            .is_none_or(|items| items.iter().any(|v| v == part))
+    }
+
+    // Only called after the normal save and recovery checks. Any failure here
+    // describes feedback, never a reason to retry a non-idempotent edit.
+    pub fn finish(self, mut reply: Value) -> Reply {
+        let fields = reply.as_object_mut().expect("checked editor response");
+        fields.remove("ok");
+        let capture = fields.remove("capture");
+        let error = fields.remove("captureError");
+        let mut result = json!({"frame":self.options["frame"], "ok":true});
+        let rendered = self.render(capture, error, &mut result);
+        reply["editApplied"] = json!(true);
+        reply["feedback"] = result;
+        match rendered {
+            Ok(Some(bytes)) => media(reply, "image/png", &bytes),
+            Ok(None) => text(reply),
+            Err(e) => {
+                reply["feedback"] = json!({"frame":self.options["frame"],"ok":false,
+                    "error":format!("Edit applied. Do not repeat it. Feedback failed: {e:#}")});
+                text(reply)
+            }
+        }
+    }
+
+    fn render(
+        &self,
+        capture: Option<Value>,
+        error: Option<Value>,
+        result: &mut Value,
+    ) -> Result<Option<Vec<u8>>> {
+        if let Some(error) = error {
+            anyhow::bail!("{}", error.as_str().unwrap_or("capture failed"));
+        }
+        let s: Sequence = serde_json::from_value(capture.context("missing frame capture")?)?;
+        ensure!(
+            s.frames == [number(&self.options, "frame", 0)] && s.columns == 1,
+            "unexpected captured frame"
+        );
+        let images = s.load(&self.path())?;
+        if self.wants("stats") {
+            result["stats"] = analyze(&images[0], s.frames[0], "analyze_sprite", &self.options)?;
+        }
+        if self.wants("validate") {
+            result["validate"] = validate(&s, &images, &self.options)?;
+        }
+        if !self.wants("preview") {
+            return Ok(None);
+        }
+        let mut meta = json!({"frames":s.frames,"columns":1,"rows":1,"gap":0,
+            "frameWidth":s.width,"frameHeight":s.height,"width":s.width,"height":s.height});
+        let image = preview_image(&images[0], &self.options, &mut meta);
+        result["preview"] = meta;
+        Ok(Some(encode_png(&image)?))
     }
 }
 
@@ -81,54 +169,62 @@ impl Editor {
             "preview exceeds 16 megapixels; request a crop"
         );
         let src = image::open(out)?.into_rgba8();
-        let limit = number(&a, "maxSize", 512);
-        let scale = (limit / w.max(h)).max(1);
-        let cell = 8_u32.div_ceil(scale) * scale;
-        let gap = number(&meta, "gap", 0);
-        let fw = number(&meta, "frameWidth", 0);
-        let fh = number(&meta, "frameHeight", 0);
-        // Sample directly into the final buffer. Downscaling a large strip
-        // must not allocate another full-size RGBA image for compositing.
-        let dimensions = |n: u32| {
-            if w.max(h) > limit {
-                let longest = u64::from(w.max(h));
-                ((u64::from(n) * u64::from(limit) + longest / 2) / longest).max(1) as u32
-            } else {
-                n * scale
-            }
-        };
-        let (dw, dh) = (dimensions(w), dimensions(h));
-        let sample = |p: u32, source: u32, dest: u32| {
-            ((2 * u64::from(p) + 1) * u64::from(source) / (2 * u64::from(dest))) as u32
-        };
-        let dst = RgbaImage::from_fn(dw, dh, |x, y| {
-            let (sx, sy) = (sample(x, w, dw), sample(y, h, dh));
-            if gap > 0 && a["crop"].is_null() && (sx % (fw + gap) >= fw || sy % (fh + gap) >= fh) {
-                return Rgba([64, 64, 64, 255]);
-            }
-            let mut c = *src.get_pixel(sx, sy);
-            if a["checkerboard"] != false {
-                let bg = 204 - 51 * ((x / cell + y / cell) % 2);
-                let alpha = u32::from(c[3]);
-                for v in &mut c.0[..3] {
-                    *v = ((u32::from(*v) * alpha + bg * (255 - alpha) + 127) / 255) as u8
-                }
-                c[3] = 255;
-            }
-            if a["pixelGrid"] != false && scale >= 8 && (x % scale == 0 || y % scale == 0) {
-                for v in &mut c.0[..3] {
-                    *v = ((u32::from(*v) * 85 + 50) / 100) as u8
-                }
-            }
-            c
-        });
-        meta["previewScale"] = if w.max(h) > limit {
-            json!(f64::from(limit) / f64::from(w.max(h)))
-        } else {
-            json!(scale)
-        };
-        png(&dst, meta)
+        png(&preview_image(&src, &a, &mut meta), meta)
     }
+}
+
+fn preview_image(src: &RgbaImage, a: &Value, meta: &mut Value) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    let limit = number(a, "maxSize", 512);
+    let scale = (limit / w.max(h)).max(1);
+    let cell = 8_u32.div_ceil(scale) * scale;
+    let gap = number(meta, "gap", 0);
+    let fw = number(meta, "frameWidth", 0);
+    let fh = number(meta, "frameHeight", 0);
+    // Sample directly into the final buffer. Downscaling a large strip
+    // must not allocate another full-size RGBA image for compositing.
+    let dimensions = |n: u32| {
+        if w.max(h) > limit {
+            let longest = u64::from(w.max(h));
+            ((u64::from(n) * u64::from(limit) + longest / 2) / longest).max(1) as u32
+        } else {
+            n * scale
+        }
+    };
+    let (dw, dh) = (dimensions(w), dimensions(h));
+    let sample = |p: u32, source: u32, dest: u32| {
+        ((2 * u64::from(p) + 1) * u64::from(source) / (2 * u64::from(dest))) as u32
+    };
+    let dst = RgbaImage::from_fn(dw, dh, |x, y| {
+        let (sx, sy) = (sample(x, w, dw), sample(y, h, dh));
+        if gap > 0 && a["crop"].is_null() && (sx % (fw + gap) >= fw || sy % (fh + gap) >= fh) {
+            return Rgba([64, 64, 64, 255]);
+        }
+        let mut c = *src.get_pixel(sx, sy);
+        if a["checkerboard"] != false {
+            let bg = 204 - 51 * ((x / cell + y / cell) % 2);
+            let alpha = u32::from(c[3]);
+            for v in &mut c.0[..3] {
+                *v = ((u32::from(*v) * alpha + bg * (255 - alpha) + 127) / 255) as u8
+            }
+            c[3] = 255;
+        }
+        if a["pixelGrid"] != false && scale >= 8 && (x % scale == 0 || y % scale == 0) {
+            for v in &mut c.0[..3] {
+                *v = ((u32::from(*v) * 85 + 50) / 100) as u8
+            }
+        }
+        c
+    });
+    meta["previewScale"] = if w.max(h) > limit {
+        json!(f64::from(limit) / f64::from(w.max(h)))
+    } else {
+        json!(scale)
+    };
+    dst
+}
+
+impl Editor {
     pub async fn inspect(&self, name: &str, mode: &str, a: &Value) -> Result<Reply> {
         let d = tempfile::tempdir()?;
         let out = d.path().join("frames.png");
@@ -158,9 +254,11 @@ impl Editor {
             "scaled output exceeds 16 megapixels; lower scale or select fewer frames"
         );
         match name {
-            "analyze_sprite" | "extract_palette" => analyze(&images[0], s.frames[0], name, a),
+            "analyze_sprite" | "extract_palette" => {
+                analyze(&images[0], s.frames[0], name, a).map(text)
+            }
             "compare_frames" => compare(&s, &images, scale),
-            "validate_animation" => validate(&s, &images, a),
+            "validate_animation" => validate(&s, &images, a).map(text),
             "preview_animation" => {
                 let path = a["file"].as_str();
                 if let Some(file) = path {
@@ -241,7 +339,7 @@ fn measure(im: &RgbaImage) -> Metrics {
     m
 }
 
-fn analyze(im: &RgbaImage, frame: u32, name: &str, a: &Value) -> Result<Reply> {
+fn analyze(im: &RgbaImage, frame: u32, name: &str, a: &Value) -> Result<Value> {
     let mut bins = HashMap::<[u8; 4], u32>::new();
     for p in im.pixels().filter(|p| p[3] != 0) {
         *bins.entry(p.0).or_default() += 1;
@@ -264,16 +362,16 @@ fn analyze(im: &RgbaImage, frame: u32, name: &str, a: &Value) -> Result<Reply> {
         .map(|(c, n)| json!({"rgba":format!("#{:08x}",u32::from_be_bytes(c)),"count":n}))
         .collect();
     if name == "extract_palette" {
-        return Ok(text(
+        return Ok(
             json!({"frame":frame,"colors":colors.iter().map(|v|&v["rgba"]).collect::<Vec<_>>(),"swatches":colors,"colorCount":count}),
-        ));
+        );
     }
     let m = measure(im);
-    Ok(text(
+    Ok(
         json!({"frame":frame,"width":im.width(),"height":im.height(),"visiblePixels":m.visible,"bounds":m.bounds.rect(),
  "centroid":m.center,"coverage":m.visible as f64/(im.width()*im.height()) as f64,"perimeter":m.perimeter,
  "isolatedPixels":m.isolated,"colorCount":count,"topColors":colors}),
-    ))
+    )
 }
 
 #[derive(Default)]
@@ -345,7 +443,7 @@ fn compare(s: &Sequence, images: &[RgbaImage], scale: u32) -> Result<Reply> {
     png(&mask, meta)
 }
 
-fn validate(s: &Sequence, images: &[RgbaImage], a: &Value) -> Result<Reply> {
+fn validate(s: &Sequence, images: &[RgbaImage], a: &Value) -> Result<Value> {
     let lo = number(a, "minDurationMs", 20);
     let hi = number(a, "maxDurationMs", 1000);
     ensure!(hi >= lo, "maxDurationMs must be at least minDurationMs");
@@ -398,9 +496,9 @@ fn validate(s: &Sequence, images: &[RgbaImage], a: &Value) -> Result<Reply> {
             report("large_change", pair)
         }
     }
-    Ok(text(
+    Ok(
         json!({"frameCount":n,"totalDurationMs":s.durations_ms.iter().sum::<u32>(),"issueCount":issues.len(),"issues":issues}),
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -425,6 +523,62 @@ mod tests {
                 .unwrap(),
         )?)
     }
+    #[test]
+    fn feedback_uses_original_pixels_for_stats_and_checks() -> Result<()> {
+        let mut args = json!({"feedback":{"frame":2,"maxSize":64}});
+        let task = Feedback::prepare(&mut args)?.unwrap();
+        assert_eq!(args["feedback"]["checkBounds"], true);
+        let mut image = RgbaImage::new(2, 1);
+        image.put_pixel(1, 0, Rgba([1, 2, 3, 128]));
+        image.save(task.path())?;
+        let reply = task.finish(json!({"ok":true,"result":{"drawn":1},
+            "capture":{"frames":[2],"columns":1,"width":2,"height":1,
+                "durationsMs":[100],"markers":[null],"outside":[true]}}));
+        let content = serde_json::to_value(reply)?["content"].take();
+        let png = STANDARD.decode(content[0]["data"].as_str().unwrap())?;
+        assert_eq!(
+            image::load_from_memory(&png)?.into_rgba8().dimensions(),
+            (64, 32)
+        );
+        let body: Value = serde_json::from_str(content[1]["text"].as_str().unwrap())?;
+        let feedback = &body["feedback"];
+        assert_eq!(feedback["ok"], true);
+        assert_eq!(feedback["preview"]["frames"], json!([2]));
+        assert_eq!(feedback["stats"]["visiblePixels"], 1);
+        assert_eq!(feedback["stats"]["topColors"][0]["rgba"], "#01020380");
+        assert_eq!(
+            feedback["validate"]["issues"],
+            json!([
+                {"frame":2,"kind":"isolated_pixels","count":1},
+                {"frame":2,"kind":"cel_outside_canvas"}
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn feedback_failure_preserves_committed_result() -> Result<()> {
+        let mut args = json!({"feedback":{"frame":1}});
+        let task = Feedback::prepare(&mut args)?.unwrap();
+        let path = task.path();
+        std::fs::write(&path, b"bad png")?;
+        let reply = task.finish(json!({"ok":true,"result":{"steps":[1,2]},
+            "saved":["edit.aseprite"],"recoveryWarning":"draft failed",
+            "capture":{"frames":[1],"columns":1,"width":2,"height":2,
+                "durationsMs":[100],"markers":[null],"outside":[false]}}));
+        assert_ne!(reply.is_error, Some(true));
+        let content = serde_json::to_value(reply)?["content"].take();
+        assert_eq!(content.as_array().unwrap().len(), 1);
+        let body: Value = serde_json::from_str(content[0]["text"].as_str().unwrap())?;
+        assert_eq!(body["result"]["steps"], json!([1, 2]));
+        assert_eq!(body["saved"], json!(["edit.aseprite"]));
+        assert_eq!(body["recoveryWarning"], "draft failed");
+        assert_eq!(body["editApplied"], true);
+        assert_eq!(body["feedback"]["ok"], false);
+        assert!(body.get("capture").is_none() && !path.exists());
+        Ok(())
+    }
+
     #[test]
     fn animation_roundtrip() -> Result<()> {
         let red = [255, 0, 0, 255];

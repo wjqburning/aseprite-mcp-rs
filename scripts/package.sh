@@ -25,6 +25,7 @@ mkdir -p "$tmp/$base/data/api" "$tmp/check"
 cp "target/release/$exe" README*.md LICENSE MIGRATION.md Cargo.toml Cargo.lock tools.json \
   CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md "$tmp/$base/"
 cp data/api/LICENSE.txt "$tmp/$base/data/api/"
+cp data/feedback.json "$tmp/$base/data/"
 cp -R docs skills "$tmp/$base/"
 export COPYFILE_DISABLE=1
 if [[ "$host" == *-windows-msvc ]]; then

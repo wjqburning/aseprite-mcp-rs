@@ -27,6 +27,20 @@ Each line below is the `params` object for one MCP `tools/call` request. Run the
 {"name":"inspect_sprite","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"pixels","format":"hex","rect":{"x":1,"y":2,"width":1,"height":1}}}}
 ```
 
+## Feedback from an edit
+
+Use a disposable copy of `example.aseprite` for these examples. On Batch, Session and Live, pass `feedback` alongside `operation` or `operations`. Choose one frame by its **post-edit** number. The first call returns all three outputs. The second requests text only after both steps succeed.
+
+```jsonl
+{"name":"draw","arguments":{"backend":"batch","sprite":"example.aseprite","operation":{"kind":"pixels","pixels":[{"x":3,"y":4,"color":"#4488ff"}]},"feedback":{"frame":1}}}
+{"name":"apply_batch","arguments":{"backend":"batch","sprite":"example.aseprite","operations":[{"tool":"draw.pixels","args":{"pixels":[{"x":4,"y":4,"color":"#4488ff"}]}},{"tool":"draw.pixels","args":{"pixels":[{"x":5,"y":4,"color":"#4488ff"}]}}],"feedback":{"frame":1,"include":["stats","validate"]}}}
+```
+
+- `draw`, `remove_content`, all 12 `edit_*` tools and `apply_batch` support feedback within their usual backend limits. Text measurement, read-only batches and selection actions `copy`, `copy_merged` and `new_sprite` are excluded. Batch steps cannot override feedback.
+- `preview` adds a PNG image block. `maxSize` sets its longest side limit (64–2048 px, default 512). `stats` and `validate` use the same original visible composite, up to 8 megapixels. Checks cover empty frames, isolated pixels, timing and off-canvas cels. Use `analyze_frames` for comparisons across frames.
+- The final text block contains `result`, `editApplied`, `feedback` and any save or recovery information. If `feedback.ok` is false, **do not repeat the edit**. Read `feedback.error` and inspect the frame separately. Invalid request shapes fail before editing. A failed batch step rolls back the transaction.
+- Omitting `feedback` preserves the original response. Batch still saves by default. With `save:false`, feedback shows the temporary canvas before it disappears. Live and Session still require explicit saves.
+
 ## Batch edits and animation checks
 
 Continue with `example.aseprite`. Add a blank frame, draw a pixel, and mark the hand position on both frames. The remaining calls inspect the anchors, compare frames, run checks, and write `example.gif`.
