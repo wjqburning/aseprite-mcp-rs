@@ -13,7 +13,10 @@ cargo build --release --locked
 python3 -B tests/batch_process.py
 python3 -B tests/skills.py
 bash scripts/package.sh
+python3 -B tests/crate.py
 ```
+
+Run the crate check from a clean commit. It verifies the packaged sources and licenses, tests the release tag and README identifiers, and installs the extracted crate into a temporary directory. See [crates.io publication](docs/registry.md#cratesio) for the one-time setup and release checks.
 
 Changes to the tool catalog, Lua runtime or bridge also need [editor checks](docs/testing.md#batch-and-live-editing). Use disposable artwork. Report which platforms, versions and backends you tested, along with anything you could not verify.
 

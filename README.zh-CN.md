@@ -44,9 +44,21 @@ Aseprite MCP RS 是用 Rust 编写的本地 [MCP](https://modelcontextprotocol.i
 
 要实时编辑，调用 `prepare_editor` 并传入 `{"operation":{"kind":"launch"}}`。它会按需安装桥接扩展并启动 Aseprite。再调用 `get_status`，确认 `live.connected` 为 `true`。
 
-## 从源码构建
+## 使用 Cargo 安装
 
-使用稳定版 Rust 和 Cargo。Windows 还需 [MSVC 工具链](docs/clients.zh-CN.md#windows-x64)。
+使用稳定版 Rust 和 Cargo。Windows 还需 [MSVC 工具链](docs/clients.zh-CN.md#windows-x64)。Aseprite 需单独安装。
+
+已在 crates.io 发布的版本可用以下命令安装。如果还找不到这个包，请使用 [GitHub 预编译包](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest)或从源码构建。
+
+```sh
+cargo install --locked aseprite-mcp-rs
+```
+
+将客户端的 stdio 命令设为 `aseprite-mcp-rs` 或 Cargo 输出的完整路径。默认安装目录为 `~/.cargo/bin`，Windows 下为 `%USERPROFILE%\.cargo\bin`。
+
+MCP Registry 标识为 `mcp-name: io.github.wjqburning/aseprite-mcp-rs`。
+
+## 从源码构建
 
 ```sh
 git clone https://github.com/wjqburning/aseprite-mcp-rs.git

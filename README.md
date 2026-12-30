@@ -44,9 +44,21 @@ Previewing all 24 frames above took a median 130.6 ms in Session and 1,860 ms in
 
 For live editing, call `prepare_editor` with `{"operation":{"kind":"launch"}}` to install the bridge if needed and start Aseprite. Confirm that `get_status` reports `live.connected: true`.
 
-## Build from source
+## Install with Cargo
 
-Use stable Rust and Cargo. On Windows, install the [MSVC toolchain](docs/clients.md#windows-x64).
+Use stable Rust and Cargo. On Windows, install the [MSVC toolchain](docs/clients.md#windows-x64). Aseprite is a separate installation.
+
+For versions published on crates.io, run the command below. If the crate is unavailable, use the [GitHub packages](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) or build from source.
+
+```sh
+cargo install --locked aseprite-mcp-rs
+```
+
+Set your client's stdio command to `aseprite-mcp-rs` or the full path printed by Cargo. The default location is `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows).
+
+MCP Registry ID · `mcp-name: io.github.wjqburning/aseprite-mcp-rs`
+
+## Build from source
 
 ```sh
 git clone https://github.com/wjqburning/aseprite-mcp-rs.git

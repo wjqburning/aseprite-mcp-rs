@@ -14,14 +14,9 @@ if [[ -z "$host" || "${TARGET:-$host}" != "$host" ]]; then
   echo "Expected ${TARGET:-native} but rustc targets $host" >&2
   exit 1
 fi
-metadata=$(cargo metadata --locked --no-deps --format-version 1)
-version=$("$python" -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"],end="")' <<< "$metadata")
-if [[ -n "${RELEASE_TAG:-}" && "$RELEASE_TAG" != "v$version" ]]; then
-  echo "Release tag must match Cargo.toml (v$version)" >&2
-  exit 1
-fi
+tag=$("$python" -B scripts/release.py ${RELEASE_TAG:+"$RELEASE_TAG"})
 
-base="$name-v$version-$host"
+base="$name-$tag-$host"
 dest=target/packages
 mkdir -p "$dest"
 tmp=$(mktemp -d "$dest/.package.XXXXXXXX")

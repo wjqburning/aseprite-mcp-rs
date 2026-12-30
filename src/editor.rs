@@ -14,7 +14,7 @@ use tokio::{
     process::{Child, Command},
     time::{Instant, sleep, sleep_until, timeout},
 };
-pub const RUNTIME: &str = include_str!("../lua/runtime.lua");
+pub const RUNTIME: &str = include_str!(concat!(env!("OUT_DIR"), "/runtime.lua"));
 const EXTENSION: [(&str, &[u8]); 2] = [
     ("plugin.lua", include_bytes!("../extension/plugin.lua")),
     ("package.json", include_bytes!("../extension/package.json")),

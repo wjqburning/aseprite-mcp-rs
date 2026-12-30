@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import json
-import re
 import shutil
 import subprocess
 import tarfile
@@ -10,9 +9,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-NAME = "aseprite-mcp-rs"
-OWNER = "wjqburning"
+from release import NAME, OWNER, ROOT, SERVER_ID, version
+
 REPO = f"https://github.com/{OWNER}/{NAME}"
 HOME = f"https://{OWNER}.github.io/{NAME}/"
 TITLE = "Aseprite MCP RS"
@@ -20,12 +18,6 @@ DESCRIPTION = "Headless and live pixel art editing, animation checks and Paper2D
 MAC = f"server/darwin/{NAME}"
 LINUX = f"server/linux/{NAME}"
 WINDOWS = f"server/win32/{NAME}.exe"
-
-
-def version(tag):
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-        raise ValueError("Expected a stable vX.Y.Z release tag")
-    return tag[1:]
 
 
 def digest(data):
@@ -55,7 +47,7 @@ def manifest(tag):
 def registry(tag, bundle_hash):
     return {
         "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-        "name": f"io.github.{OWNER}/{NAME}", "title": TITLE, "description": DESCRIPTION,
+        "name": SERVER_ID, "title": TITLE, "description": DESCRIPTION,
         "websiteUrl": HOME, "version": version(tag),
         "repository": {"url": REPO, "source": "github"},
         "packages": [{

@@ -2,7 +2,7 @@
 -- Used by runner.lua (one call), session.lua (persistent headless) and
 -- the GUI bridge. Rust resolves grouped tools to individual handlers.
 
-local MCP = { version = "0.9.0", mode = "batch", handlers = {} }
+local MCP = { version = "@CARGO_PKG_VERSION@", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)

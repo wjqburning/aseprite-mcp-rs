@@ -4,10 +4,18 @@ version = "0.9.0"
 edition = "2024"
 description = "Aseprite MCP RS is a Rust MCP server for AI agents to edit pixel art in headless or live mode, check animations and export Unreal Paper2D sprite sheets."
 repository = "https://github.com/wjqburning/aseprite-mcp-rs"
+documentation = "https://wjqburning.github.io/aseprite-mcp-rs/"
 readme = "README.md"
 keywords = ["aseprite", "mcp", "pixel-art", "animation", "paper2d"]
 categories = ["graphics", "game-development", "command-line-utilities"]
 license = "MIT"
+include = [
+    "/Cargo.lock", "/build.rs", "/src/**/*.rs", "/tests/fixtures/editor.rs",
+    "/tools.json", "/skills/*/SKILL.md", "/lua/*.lua",
+    "/extension/package.json", "/extension/plugin.lua",
+    "/data/*.json", "/data/api/**/*.md", "/data/api/LICENSE.txt",
+    "/LICENSE", "/README.md", "/README.zh-CN.md",
+]
 
 [dependencies]
 anyhow = "1"

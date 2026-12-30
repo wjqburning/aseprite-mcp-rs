@@ -26,3 +26,27 @@ macOS 使用同时包含 Apple Silicon 和 Intel 的通用程序，Windows 与 L
 3. 确认需要公开收录后，再勾选 `publish` 运行。流程使用 [GitHub OIDC](https://modelcontextprotocol.io/registry/github-actions) 认证仓库。完成后去[官方目录](https://registry.modelcontextprotocol.io/)核对 `io.github.wjqburning/aseprite-mcp-rs` 和版本。若中途失败，重试前先查该版本是否已收录。不要覆盖已发布的文件来修正摘要。
 
 [官方 MCPB 包规则](https://modelcontextprotocol.io/registry/package-types)要求可公开下载的 Release 地址和 SHA-256 摘要。离线验证无法确认链接可用性或目录是否接受提交。
+
+## crates.io
+
+`Cargo.toml` 中的版本号用于服务端、内嵌 Lua 运行时、原生压缩包、MCPB、`server.json` 和 Cargo 包。升级时一并更新清单和 `Cargo.lock`。GitHub Release 标签必须与这个版本号加 `v` 前缀后的结果完全一致。桥接扩展仍使用自己的版本号。
+
+### 只验证，不发布
+
+在工作区干净的提交上，用稳定版 Rust 运行以下命令。
+
+```sh
+python3 -B tests/crate.py
+cargo publish --locked --dry-run --registry crates-io
+```
+
+测试在 `target/crate-check` 目录中执行 `cargo package --locked`，检查归档文件并将解包后的源码安装到临时目录，通过 stdio 核对服务版本、工具和技能。第二条命令只用于尚未发布的版本。两条命令都不会上传包。两份 README 都应保留可见的 `mcp-name` 标识。[MCP Registry](https://modelcontextprotocol.io/registry/package-types) 通过渲染后的文本验证 Cargo 包归属。当前 Registry 流程仍只登记 MCPB。
+
+### 首次发布和后续自动化
+
+1. 暂不设置仓库变量 `CRATES_IO_TRUSTED_PUBLISHING`。待包含本次改动的稳定版获准发布到 GitHub，四个平台、MCPB 检查和附件上传均成功后，使用该标签对应的干净工作区。原 v0.9.0 标签早于本流程。
+2. 用 `python3 -B scripts/release.py "$(git describe --tags --exact-match HEAD)"` 核对标签，并执行上面的验证。[crates.io 首次发布需要 API 令牌](https://crates.io/docs/trusted-publishing/)。另行确认发布后，在本地使用短期令牌执行 `cargo publish --locked --registry crates-io`。用完撤销，不提交到仓库或写入 GitHub Secrets。
+3. 核对已发布的版本，将 `cargo install --locked aseprite-mcp-rs --version "=X.Y.Z"` 中的版本号换成实际值并测试。在 crate 的 Trusted Publishing 设置中授权 GitHub 仓库 `wjqburning/aseprite-mcp-rs`，工作流文件名填 `ci.yml`，环境留空。然后将 GitHub Actions 仓库变量 `CRATES_IO_TRUSTED_PUBLISHING` 设为 `true`。
+4. 后续稳定版上传附件成功后，CI 会核对标签、预演发布，再通过 OIDC 申请短期令牌。推送、PR、手动 CI 和预发布版本均不会发布到 crates.io。官方 MCP Registry 仍需单独手动提交。
+
+若发布失败，先核对 crates.io 是否已有该版本。确认未发布后，排除故障，仅重跑同一发布提交中失败的发布任务。不要重新上传附件或覆盖已发布版本。删除仓库变量即可停用自动发布。

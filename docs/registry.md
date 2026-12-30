@@ -26,3 +26,27 @@ The macOS command runs a universal Apple Silicon / Intel executable. The Windows
 3. Only when publication is intended, rerun with `publish` checked. [GitHub OIDC](https://modelcontextprotocol.io/registry/github-actions) authenticates the repository. Confirm `io.github.wjqburning/aseprite-mcp-rs` and the version in the [registry](https://registry.modelcontextprotocol.io/). If publication fails, check whether the version is already listed before retrying. Never replace published files to repair a digest.
 
 The [MCPB package rules](https://modelcontextprotocol.io/registry/package-types) require a public release URL and a SHA-256 digest. Offline checks cannot establish download availability or acceptance by the registry.
+
+## crates.io
+
+The version in `Cargo.toml` drives the server, embedded Lua runtime, native archives, MCPB, `server.json` and Cargo package. Update the manifest and refresh `Cargo.lock` together. The GitHub Release tag must equal `v` followed by this version. The bridge extension has its own version.
+
+### Verify without publishing
+
+From a clean commit with stable Rust, run:
+
+```sh
+python3 -B tests/crate.py
+cargo publish --locked --dry-run --registry crates-io
+```
+
+The test runs `cargo package --locked` in `target/crate-check`, checks the archive and temporarily installs its extracted sources. It verifies the server version, tools and skills over stdio. The dry run is for an unpublished version. Neither command uploads a package. Keep the visible `mcp-name` identifier in both READMEs. The [MCP Registry](https://modelcontextprotocol.io/registry/package-types) checks rendered text for Cargo ownership. The current Registry workflow continues to advertise MCPB only.
+
+### First publication and automation
+
+1. Leave the repository variable `CRATES_IO_TRUSTED_PUBLISHING` unset. Wait for an approved stable GitHub Release containing these changes, four passing native builds, MCPB checks and successful asset upload. Use a clean checkout of that exact tag. The original v0.9.0 tag predates this workflow.
+2. Verify the tag with `python3 -B scripts/release.py "$(git describe --tags --exact-match HEAD)"` and run the checks above. [crates.io requires an API token for the first publication](https://crates.io/docs/trusted-publishing/). With separate release approval, use a short-lived token locally for `cargo publish --locked --registry crates-io`. Revoke it afterwards. Never commit it or add it to GitHub secrets.
+3. Confirm the version and test `cargo install --locked aseprite-mcp-rs --version "=X.Y.Z"` with that exact version. In the crate's Trusted Publishing settings, authorize GitHub repository `wjqburning/aseprite-mcp-rs`, workflow filename `ci.yml`, with no environment. Then set the GitHub Actions repository variable `CRATES_IO_TRUSTED_PUBLISHING` to `true`.
+4. On subsequent stable releases, the CI job runs after asset upload, verifies the tag and rehearses publication before requesting a short-lived OIDC token. Pushes, pull requests, manual CI and prereleases cannot publish to crates.io. The MCP Registry still requires its separate manual workflow.
+
+If publication fails, check the exact version on crates.io before retrying. If absent, fix the cause and rerun only the failed publishing job for the same release commit. Do not rerun the asset upload or overwrite a published version. To disable automation, remove the repository variable.
