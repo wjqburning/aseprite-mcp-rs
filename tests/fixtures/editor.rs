@@ -29,6 +29,13 @@ fn main() {
         process::id()
     )
     .unwrap();
+    if args
+        .last()
+        .is_some_and(|path| path.ends_with("session.lua"))
+    {
+        session(mode);
+        return;
+    }
     if !args.iter().any(|s| s == "--script") {
         match mode {
             "profile" => {
@@ -111,5 +118,60 @@ fn main() {
             assert!(helper.try_wait().unwrap().is_none());
         }
         _ => {}
+    }
+}
+
+fn session(mode: &str) {
+    use serde_json::{Value, json};
+    let mut pending = false;
+    for line in io::stdin().lines() {
+        let line = line.unwrap();
+        let (seq, body) = line.split_once(' ').unwrap();
+        let req: Value = serde_json::from_str(body).unwrap();
+        let tool = req["tool"].as_str().unwrap();
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open("session-log")
+                .unwrap(),
+            "{tool}"
+        )
+        .unwrap();
+        if pending {
+            assert_eq!(tool, "finish_save");
+        }
+        let reply = match tool {
+            "ping" => json!({"ok":true,"result":{"ui":false,"mode":"session"}}),
+            "open_sprite" => {
+                match mode {
+                    "session_timeout" => sleep(Duration::from_secs(12)),
+                    "session_wrong_id" => println!("@ase-mcp 99 {{}}"),
+                    "session_broken" => println!("@ase-mcp {seq} broken"),
+                    "session_eof" => return,
+                    _ => {}
+                }
+                json!({"ok":true,"result":{"id":3}})
+            }
+            "save_sprite" => {
+                let stage = req["args"]["_stage"]["file"].as_str().unwrap();
+                fs::write(stage, b"replacement").unwrap();
+                pending = true;
+                fs::write("dispatched", b"").unwrap();
+                while !std::path::Path::new("resume").exists() {
+                    sleep(Duration::from_millis(5));
+                }
+                json!({"ok":true,"result":{},"pendingSave":stage})
+            }
+            "finish_save" => {
+                assert!(pending && req["args"]["abort"].is_null());
+                pending = false;
+                json!({"ok":true,"result":{"id":3}})
+            }
+            "get_sprite_info" => json!({"ok":true,"result":{"id":3}}),
+            _ => panic!("unexpected {tool}"),
+        };
+        println!("ordinary diagnostic\n@ase-mcp {seq} {reply}");
+        io::stdout().flush().unwrap();
     }
 }

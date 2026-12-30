@@ -8,9 +8,9 @@ use std::{
 };
 
 #[cfg(windows)]
-use crate::windows::make_private;
+pub(crate) use crate::windows::make_private;
 #[cfg(unix)]
-fn make_private(path: &Path) -> Result<()> {
+pub(crate) fn make_private(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     Ok(fs::set_permissions(
         path,

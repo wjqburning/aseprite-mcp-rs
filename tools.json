@@ -2,7 +2,7 @@
   {
     "name": "get_status",
     "title": "Check Aseprite status",
-    "description": "Check the Aseprite executable, batch runtime and live bridge. Use inspect_editor to see open documents or UI state.",
+    "description": "Check the Aseprite executable, batch runtime and live bridge. Use inspect_editor to see open documents or UI state. Reports session handle, worker PID and recovery files without starting a session.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -1097,7 +1097,7 @@
   {
     "name": "undo_redo",
     "title": "Undo or redo",
-    "description": "Undo or redo known edits in a connected live document. Batch calls have no shared undo history.",
+    "description": "Undo or redo known edits in a live or session document. Batch calls have no shared undo history.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1121,16 +1121,17 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "backend": {
           "type": "string",
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         }
       },
       "additionalProperties": false,
@@ -1366,18 +1367,23 @@
   {
     "name": "create_sprite",
     "title": "Create sprite",
-    "description": "Create a blank sprite, duplicate an existing document or import a sprite sheet as frames. Use a fresh file path for disk output to avoid overwriting artwork.",
+    "description": "Create a blank sprite, duplicate an existing document or import a sprite sheet as frames. Use a fresh file path for disk output to avoid overwriting artwork. Session accepts blank only. Pass the returned handle as sprite until close_sprite.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "description": "Allow replacing an existing output file. Defaults to false. Does not override open document or recovery protection."
+        },
         "backend": {
           "type": "string",
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "operation": {
           "type": "object",
@@ -1631,7 +1637,7 @@
   {
     "name": "open_sprite",
     "title": "Open sprite",
-    "description": "Open an image as a live tab and return its structure. In batch mode the tab ends with the call. For metadata use inspect_sprite.",
+    "description": "Open an image as a live tab and return its structure. In batch mode the tab ends with the call. For metadata use inspect_sprite. Session opens one complete document and returns its handle. Close before opening another.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1647,9 +1653,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         }
       },
       "additionalProperties": false,
@@ -1670,6 +1677,10 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "overwrite": {
+          "type": "boolean",
+          "description": "Allow replacing other existing files on Save As or copy, including numbered frames. Not needed for the associated file. Disk conflicts still fail."
+        },
         "sprite": {
           "anyOf": [
             {
@@ -1679,7 +1690,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "file": {
           "type": "string"
@@ -1692,9 +1703,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         }
       },
       "additionalProperties": false
@@ -1708,7 +1720,7 @@
   {
     "name": "close_sprite",
     "title": "Close sprite",
-    "description": "Close one live document. Unsaved changes block closing unless save or discardChanges is explicitly set. Confirm before discarding edits.",
+    "description": "Close one live or session document. Unsaved changes block closing unless save or discardChanges is explicitly set. Confirm before discarding edits.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1721,7 +1733,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean"
@@ -1734,9 +1746,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         }
       },
       "additionalProperties": false
@@ -1750,7 +1763,7 @@
   {
     "name": "inspect_sprite",
     "title": "Inspect sprite",
-    "description": "Read structure, cels, pixels, palette, view settings or selection bounds. For rendered images use preview.",
+    "description": "Read structure, cels, pixels, palette, view settings or selection bounds. For rendered images use preview. Session excludes view settings.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1759,9 +1772,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -1772,7 +1786,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "operation": {
           "type": "object",
@@ -2017,9 +2031,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -2030,7 +2045,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -2331,9 +2346,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -2344,7 +2360,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -2695,9 +2711,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -2708,7 +2725,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -2858,7 +2875,7 @@
   {
     "name": "edit_cels",
     "title": "Edit cels",
-    "description": "Move, copy, link or unlink individual layer/frame images. Check shared image IDs before editing linked cels. Linking needs a live document.",
+    "description": "Move, copy, link or unlink individual layer/frame images. Check shared image IDs before editing linked cels. Linking needs a live document. Session excludes cross-document copies.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2867,9 +2884,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -2880,7 +2898,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -3153,9 +3171,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -3166,7 +3185,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -3486,9 +3505,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -3499,7 +3519,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -4283,7 +4303,7 @@
   {
     "name": "edit_colors",
     "title": "Edit colors",
-    "description": "Recolor artwork, apply a filter or draw an outline. Use kind=replace for tolerance, kind=remap for simultaneous exact swaps, and edit_palette for palette entries.",
+    "description": "Recolor artwork, apply a filter or draw an outline. Use kind=replace for tolerance, kind=remap for simultaneous exact swaps, and edit_palette for palette entries. Session excludes arbitrary filters.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4292,9 +4312,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -4305,7 +4326,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -4652,7 +4673,7 @@
   {
     "name": "set_selection",
     "title": "Set selection",
-    "description": "Create, modify or load a selection. Use inspect_sprite for selection bounds. A selection persists across calls only in live mode.",
+    "description": "Create, modify or load a selection. Use inspect_sprite for selection bounds. A selection persists across calls in live and session modes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4665,7 +4686,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "layer": {
           "anyOf": [
@@ -4825,9 +4846,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         }
       },
       "additionalProperties": false,
@@ -4845,7 +4867,7 @@
   {
     "name": "edit_selection",
     "title": "Edit selection",
-    "description": "Change selected pixels, cut, paste, fill or transform a region. Clipboard operations can replace system clipboard data. In batch supply a rect for kind=transform.",
+    "description": "Change selected pixels, cut, paste, fill or transform a region. Clipboard operations can replace system clipboard data. In batch supply a rect for kind=transform. Session supports transform and the actions listed under modify.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4854,9 +4876,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -4867,7 +4890,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "operation": {
           "type": "object",
@@ -5079,9 +5102,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -5092,7 +5116,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -5342,9 +5366,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -5355,7 +5380,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -5859,9 +5884,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -5872,7 +5898,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "operation": {
           "type": "object",
@@ -6079,9 +6105,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -6092,7 +6119,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -6245,7 +6272,7 @@
   {
     "name": "edit_metadata",
     "title": "Edit metadata",
-    "description": "Change sprite metadata or set, replace or delete custom properties on a document or component. Replacing a property set removes omitted entries.",
+    "description": "Change sprite metadata or custom properties. Replacing a property set removes omitted entries. In batch, filename must be the source or a new path. In session, rename with save_sprite.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6254,9 +6281,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -6267,7 +6295,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -6523,9 +6551,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -6536,7 +6565,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "operation": {
           "type": "object",
@@ -6648,9 +6677,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -6661,7 +6691,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -6878,7 +6908,7 @@
   {
     "name": "apply_batch",
     "title": "Apply batch edits",
-    "description": "Apply 1–64 steps to one sprite in a transaction with rollback, one live undo and one batch save. Each step uses a listed tool.kind ID such as draw.pixels as tool and its fields as args. No scripts, exports, nested batches or cross-document edits.",
+    "description": "Apply 1–64 steps to one sprite in a transaction with rollback, one live or session undo and one batch save. Each step uses a listed tool.kind ID such as draw.pixels as tool and its fields as args. No scripts, exports, nested batches or cross-document edits.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6891,16 +6921,17 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "backend": {
           "type": "string",
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "save": {
           "type": "boolean",
@@ -6983,9 +7014,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -6996,7 +7028,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "operation": {
           "type": "object",
@@ -7176,9 +7208,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -7189,7 +7222,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "operation": {
           "type": "object",
@@ -7362,9 +7395,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -7375,7 +7409,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
           "type": "boolean",
@@ -7500,7 +7534,7 @@
   {
     "name": "export_assets",
     "title": "Export assets",
-    "description": "Write a sprite, animation, palette, selection, clipboard image or sheet to disk. Use paths distinct from the source and open documents, including numbered files. GIF requires a new file. Other exports can replace existing outputs. For inline renders use preview. For Paper2D use export_paper2d.",
+    "description": "Write a sprite, animation, palette, selection, clipboard image or sheet to disk. Use paths distinct from the source and open documents, including numbered files. GIF requires a new file. Other exports can replace existing outputs. For inline renders use preview. For Paper2D use export_paper2d. Session excludes clipboard_image.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7509,9 +7543,10 @@
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "sprite": {
           "anyOf": [
@@ -7522,7 +7557,7 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "operation": {
           "type": "object",
@@ -7872,7 +7907,7 @@
   {
     "name": "manage_snapshots",
     "title": "Manage snapshots",
-    "description": "Create a native checkpoint or restore it to a new out path without replacing files. For comparison use inspect_metadata. Omit sprite when restoring.",
+    "description": "Create a native checkpoint or restore it to a new out path without replacing files. For comparison use inspect_metadata. Omit sprite when restoring. Use batch for restore.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7885,16 +7920,17 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "backend": {
           "type": "string",
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "action": {
           "type": "string",
@@ -7941,16 +7977,17 @@
               "type": "integer"
             }
           ],
-          "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+          "description": "Batch path, live title/ID or required session handle."
         },
         "backend": {
           "type": "string",
           "enum": [
             "auto",
             "live",
-            "batch"
+            "batch",
+            "session"
           ],
-          "description": "auto uses the live editor if connected, otherwise batch."
+          "description": "auto prefers live, otherwise batch. session keeps a headless canvas until close_sprite. Save with save_sprite."
         },
         "file": {
           "type": "string",

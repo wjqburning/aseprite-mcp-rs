@@ -38,7 +38,7 @@ impl Stamp {
 pub fn input_revision(path: &Path) -> Option<String> {
     stamp(path).ok().flatten().map(|s| s.revision())
 }
-fn stamp(path: &Path) -> Result<Option<Stamp>> {
+pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>> {
     match path.symlink_metadata() {
         Ok(m) => {
             ensure!(m.is_file(), "invalid output file: {}", path.display());
@@ -152,6 +152,25 @@ fn resolved(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+// Sequence members share their staged target's parent. Resolve the parent
+// as well as the leaf so directory aliases cannot redirect a normal writer.
+pub fn outside_recovery(path: &Path, recovery: &Path) -> Result<()> {
+    let root = resolved(recovery);
+    let dest = resolved(path);
+    ensure!(
+        !path.starts_with(recovery) && !dest.starts_with(&root),
+        "Reserved recovery directory. Restore a draft to a new file first"
+    );
+    #[cfg(windows)]
+    for dir in dest.ancestors() {
+        ensure!(
+            !windows::same_name(dir, &root)?,
+            "Reserved recovery directory"
+        );
+    }
+    Ok(())
+}
+
 fn aliases(left: &Path, right: &Path) -> Result<bool> {
     if left.try_exists()? && right.try_exists()? {
         return Ok(identity(left)? == identity(right)?);
@@ -159,10 +178,13 @@ fn aliases(left: &Path, right: &Path) -> Result<bool> {
     #[cfg(windows)]
     return windows::same_name(&resolved(left), &resolved(right));
     #[cfg(unix)]
-    Ok(
-        left == right
-            || (cfg!(target_os = "macos") && left.as_os_str().eq_ignore_ascii_case(right)),
-    )
+    {
+        // A deleted or moved file has no identity, but its parent can still
+        // have aliases (e.g. /var and /private/var on macOS).
+        let (left, right) = (resolved(left), resolved(right));
+        Ok(left == right
+            || (cfg!(target_os = "macos") && left.as_os_str().eq_ignore_ascii_case(&right)))
+    }
 }
 
 fn distinct(left: &Path, right: &Path) -> Result<()> {
@@ -230,17 +252,42 @@ fn publish(products: &mut [Product]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+type DirectoryLock = File;
+
+#[cfg(unix)]
+struct DirectoryLock(File);
+
+#[cfg(unix)]
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until exec.
+        if let Err(err) = self.0.unlock() {
+            eprintln!("unlock output directory: {err}");
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Writes {
-    live: bool,
+    persistent: bool,
+    create_only: bool,
     outputs: Vec<Target>,
     writeback: Option<Target>,
     sequence: bool,
     source: Option<PathBuf>,
     protected: Vec<PathBuf>,
-    locks: HashMap<Identity, File>,
+    locks: HashMap<Identity, DirectoryLock>,
 }
 impl Writes {
+    // A batch document owns its original name only. A metadata rename
+    // does not grant permission to replace another document.
+    fn batch_save_as(a: &Value, target: &Path) -> bool {
+        !a["sprite"]
+            .as_str()
+            .is_some_and(|s| resolved(Path::new(s)) == resolved(target))
+    }
+
     fn target(&mut self, path: &Path) -> Result<Target> {
         #[cfg(windows)]
         windows::check_path(path)?;
@@ -257,7 +304,7 @@ impl Writes {
                 let file = File::open(&dir)?;
                 file.try_lock()
                     .with_context(|| format!("output directory busy: {}", dir.display()))?;
-                file
+                DirectoryLock(file)
             };
             #[cfg(windows)]
             let file = windows::lock(&dir)
@@ -274,9 +321,14 @@ impl Writes {
         })
     }
 
-    pub fn begin(name: &str, a: &mut Value, live: bool, read_only: bool) -> Result<Self> {
+    pub fn begin(name: &str, a: &mut Value, persistent: bool, read_only: bool) -> Result<Self> {
         let mut w = Self {
-            live,
+            persistent,
+            create_only: a["overwrite"] != true
+                && matches!(
+                    name,
+                    "new_sprite" | "duplicate_sprite" | "import_sprite_sheet" | "save_sprite"
+                ),
             sequence: name == "export" || (name == "save_sprite" && a["copy"] == true),
             ..Self::default()
         };
@@ -309,8 +361,13 @@ impl Writes {
             if let Some(p) = a[field].as_str() {
                 let target = w.target(Path::new(p))?;
                 w.check_destination(&target.path)?;
-                if live && name == "save_sprite" && !w.sequence {
+                // Persistent saves are authorized by the editor's tracked
+                // source revision. A batch save owns only its input path.
+                if persistent && name == "save_sprite" && !w.sequence {
                     a["_revision"] = json!(target.before.as_ref().map(Stamp::revision));
+                    w.create_only = false;
+                } else if name == "save_sprite" && !w.sequence {
+                    w.create_only &= Self::batch_save_as(a, &target.path);
                 }
                 if let Some(first) = w.outputs.first() {
                     distinct(&first.path, &target.path)?;
@@ -319,7 +376,7 @@ impl Writes {
                 w.outputs.push(target);
             }
         }
-        if !live
+        if !persistent
             && !read_only
             && fields.is_empty()
             && a["save"] != false
@@ -331,6 +388,7 @@ impl Writes {
             // Resolve the same parent for the editor, directory lock and publisher.
             // Keep the basename intact so a symlink cannot redirect the write.
             let key = if a["filename"].is_string() {
+                w.create_only = Self::batch_save_as(a, &target.path);
                 "filename"
             } else {
                 "sprite"
@@ -344,6 +402,16 @@ impl Writes {
 
     pub fn has_outputs(&self) -> bool {
         !self.outputs.is_empty() || self.writeback.is_some()
+    }
+
+    pub fn protect_recovery(&self, recovery: &Path, args: &Value) -> Result<()> {
+        for t in self.outputs.iter().chain(&self.writeback) {
+            outside_recovery(&t.path, recovery)?;
+        }
+        if let Some(file) = args["filename"].as_str() {
+            outside_recovery(Path::new(file), recovery)?;
+        }
+        Ok(())
     }
 
     pub fn published_revision(&mut self) -> Result<String> {
@@ -397,11 +465,20 @@ impl Writes {
         Ok(())
     }
 
+    // Numeric document IDs and the active tab are local to one editor.
+    pub fn protect_other(&mut self, args: &Value, tabs: &Value) -> Result<()> {
+        self.collect_open(tabs, None)?;
+        self.check_open_destinations(args)
+    }
+
     // Check named destinations before dispatch and actual products before publication.
     pub fn protect_open(&mut self, name: &str, args: &Value, tabs: &Value) -> Result<()> {
-        let binding = self.live
+        let binding = self.persistent
             && (name == "set_sprite_properties" || (name == "save_sprite" && !self.sequence));
         self.collect_open(tabs, binding.then_some(args))?;
+        self.check_open_destinations(args)
+    }
+    fn check_open_destinations(&self, args: &Value) -> Result<()> {
         for output in &self.outputs {
             self.check_destination(&output.path)?;
         }
@@ -475,10 +552,52 @@ impl Writes {
         }
         for item in &products {
             self.check_destination(&item.dest)?;
+            ensure!(
+                !self.create_only || item.before.is_none(),
+                "File already exists: {}. To replace it, use create_sprite or save_sprite with overwrite=true",
+                item.dest.display()
+            );
         }
         publish(&mut products)?;
         Ok(response)
     }
+}
+
+#[test]
+fn creation_and_batch_save_as_require_consent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("source.png");
+    let dest = dir.path().join("other.png");
+    fs::write(&input, b"input")?;
+    for (tool, key) in [
+        ("new_sprite", "file"),
+        ("duplicate_sprite", "file"),
+        ("import_sprite_sheet", "saveAs"),
+        ("save_sprite", "file"),
+    ] {
+        fs::write(&dest, b"original")?;
+        for overwrite in [false, true] {
+            let mut args = json!({"sprite":input,"file":input,"overwrite":overwrite});
+            args[key] = json!(dest);
+            let writes = Writes::begin(tool, &mut args, false, false)?;
+            fs::write(args["_stage"][key].as_str().unwrap(), b"replacement")?;
+            let result = writes.verify(tool, json!({"result":{}}));
+            if overwrite {
+                result?;
+                assert_eq!(fs::read(&dest)?, b"replacement");
+            } else {
+                assert!(result.unwrap_err().to_string().contains("overwrite=true"));
+                assert_eq!(fs::read(&dest)?, b"original");
+            }
+            assert_eq!(fs::read(&input)?, b"input");
+        }
+    }
+    let mut args = json!({"sprite":input,"file":input});
+    let writes = Writes::begin("save_sprite", &mut args, false, false)?;
+    fs::write(args["_stage"]["file"].as_str().unwrap(), b"updated")?;
+    writes.verify("save_sprite", json!({"result":{}}))?;
+    assert_eq!(fs::read(input)?, b"updated");
+    Ok(())
 }
 
 #[test]
@@ -492,6 +611,9 @@ fn hold_directory_lock_until_live_acknowledgement() -> Result<()> {
     assert_eq!(writes.published_revision()?, input_revision(&file).unwrap());
     let another = || Writes::begin("save_palette", &mut json!({"file":file}), false, false);
     assert!(another().is_err());
+    // Model a concurrent fork holding a copy of this descriptor until exec.
+    #[cfg(unix)]
+    let _inherited = writes.locks.values().next().unwrap().0.try_clone()?;
     drop(writes);
     another()?;
     Ok(())
@@ -537,9 +659,42 @@ fn protect_moved_tab_through_directory_alias() -> Result<()> {
         ensure!(status.success(), "creating junction failed");
     }
     let tabs = json!([{"filename":dir.path().join("moved.png")}]);
+    let recovery = dir.path().join("recovery");
+    fs::create_dir(&recovery)?;
+    assert!(outside_recovery(&link.join("recovery").join("draft.aseprite"), &recovery).is_err());
+    outside_recovery(&link.join("recovery-copy.aseprite"), &recovery)?;
     let err = Writes::check_new_outputs(&tabs, &[&link.join("moved.png")]).unwrap_err();
     assert!(err.to_string().contains("open sprite"));
+    let mut rename = json!({"sprite":1, "filename":link.join("moved.png")});
+    let mut writes = Writes::begin("set_sprite_properties", &mut rename, true, false)?;
+    assert!(writes.protect_other(&rename, &tabs).is_err());
+    rename["filename"] = json!(link.join("new.png"));
+    writes.protect_other(&rename, &tabs)?;
     Writes::check_new_outputs(&tabs, &[&link.join("new.png")])
+}
+
+#[test]
+fn batch_rename_preserves_existing_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input.png");
+    let other = dir.path().join("existing.png");
+    fs::write(&source, b"original")?;
+    fs::write(&other, b"untouched")?;
+    for dest in [&other, &source] {
+        let mut args = json!({"sprite":source, "filename":dest});
+        let w = Writes::begin("set_sprite_properties", &mut args, false, false)?;
+        fs::write(args["_stage"]["writeback"].as_str().unwrap(), b"edited")?;
+        let result = w.verify("set_sprite_properties", json!({"saved":[args["filename"]]}));
+        if dest == &other {
+            assert!(result.unwrap_err().to_string().contains("already exists"));
+            assert_eq!(fs::read(&source)?, b"original");
+        } else {
+            result?;
+            assert_eq!(fs::read(&source)?, b"edited");
+        }
+        assert_eq!(fs::read(&other)?, b"untouched");
+    }
+    Ok(())
 }
 
 #[test]
@@ -688,5 +843,20 @@ fn verify_write_not_just_presence() -> Result<()> {
             .to_string()
             .contains("invalid or incomplete")
     );
+    Ok(())
+}
+
+#[test]
+fn foreign_document_never_inherits_save_or_rename_rights() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("held.aseprite");
+    let tabs = json!([{"id":3,"active":true,"filename":path}]);
+    let mut save = json!({"sprite":3,"file":path});
+    let mut writes = Writes::begin("save_sprite", &mut save, true, false)?;
+    writes.protect_open("save_sprite", &save, &tabs)?;
+    assert!(writes.protect_other(&save, &tabs).is_err());
+    let mut rename = json!({"sprite":3,"filename":path});
+    let mut writes = Writes::begin("set_sprite_properties", &mut rename, true, false)?;
+    assert!(writes.protect_other(&rename, &tabs).is_err());
     Ok(())
 }

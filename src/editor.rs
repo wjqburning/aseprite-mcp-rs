@@ -103,6 +103,7 @@ pub struct Editor {
     extension: PathBuf,
     timeouts: Timeouts,
     live: Bridge,
+    pub session: Mutex<session::Session>,
 }
 impl Editor {
     pub async fn new() -> Result<Self> {
@@ -131,6 +132,7 @@ impl Editor {
                         .join("aseprite")
                 }
             });
+        let user = std::path::absolute(user)?;
         let extension = user.join("extensions/aseprite-mcp-bridge");
         let mut timeouts: Timeouts = serde_json::from_str(include_str!("../data/timeouts.json"))?;
         timeouts.batch_ms = setting(
@@ -143,6 +145,11 @@ impl Editor {
         Ok(Self {
             exe: executable(&home),
             work,
+            session: Mutex::new(session::Session::new(
+                &user,
+                timeouts.batch_ms,
+                timeouts.exit_ms,
+            )),
             timeouts,
             live: Bridge::new(
                 setting("ASEPRITE_MCP_PORT", 41234, 0, 65535)? as u16,
@@ -193,6 +200,13 @@ impl Editor {
     // Create-only writers already reject existing files atomically. An open
     // tab can still own a path that was moved or deleted outside Aseprite.
     pub async fn check_new_outputs(&self, mode: &str, paths: &[&Path]) -> Result<()> {
+        {
+            let session = self.session.lock().await;
+            for path in paths {
+                writes::outside_recovery(path, &session.recovery)?;
+            }
+            writes::Writes::check_new_outputs(&session.tabs(), paths)?;
+        }
         if mode == "live" || self.live.connected() {
             writes::Writes::check_new_outputs(&self.open_documents().await?, paths)?;
         }
@@ -210,7 +224,7 @@ impl Editor {
                     Err(e) => json!(format!("{e:#}")),
                 };
                 return Ok(text(
-                    json!({"executable":self.exe.as_deref().unwrap_or(Path::new("")),"batch":batch,"live":self.live.status(),"extensionInstalled":installed(&self.extension),"workDir":self.work}),
+                    json!({"session":self.session.lock().await.status()?,"executable":self.exe.as_deref().unwrap_or(Path::new("")),"batch":batch,"live":self.live.status(),"extensionInstalled":installed(&self.extension),"workDir":self.work}),
                 ));
             }
             "install_extension" => {
@@ -224,20 +238,43 @@ impl Editor {
             }
             _ => {}
         }
-        self.paths(&mut a);
         let backend = a
             .as_object_mut()
             .context("expected object")?
             .remove("backend");
         let requested = backend.as_ref().and_then(Value::as_str).unwrap_or("auto");
-        let mode = if name == "ask_user"
-            || requested == "live"
-            || (requested == "auto" && self.live.connected())
-        {
-            "live"
-        } else {
-            "batch"
+        let mode = match requested {
+            "session" => "session",
+            "auto" if name == "ask_user" || self.live.connected() => "live",
+            "auto" | "batch" => "batch",
+            "live" => "live",
+            _ => anyhow::bail!("unknown backend"),
         };
+        if mode == "session" {
+            self.session.lock().await.prepare(name, &mut a)?;
+        } else {
+            ensure!(
+                !session::is_handle(&a["sprite"]),
+                "session handle requires backend=session"
+            );
+        }
+        self.paths(&mut a);
+        let result = self.dispatch(name, mode, a, read_only).await;
+        if mode == "session" && session::opening(name) && result.is_err() {
+            // prepare already rejected any occupied session. An error here
+            // can only leave a partially initialized new document.
+            self.session.lock().await.shutdown().await?;
+        }
+        result
+    }
+
+    async fn dispatch(
+        &self,
+        name: &str,
+        mode: &str,
+        mut a: Value,
+        read_only: bool,
+    ) -> Result<Reply> {
         match name {
             "launch_aseprite" => return self.launch(&a).await,
             "export" if a["filenameFormat"].is_string() => {
@@ -313,7 +350,7 @@ impl Editor {
                 info["hasFile"] == true,
                 "Sprite has never been saved; pass 'file' to save_sprite"
             );
-            let sprite = if mode == "live" {
+            let sprite = if mode != "batch" {
                 &info["id"]
             } else {
                 &info["filename"]
@@ -321,10 +358,24 @@ impl Editor {
             a = json!({"sprite":sprite,"file":info["filename"]});
         }
         let handler = if closing { "save_sprite" } else { name };
-        let mut writes = writes::Writes::begin(handler, &mut a, mode == "live", read_only)?;
+        let mut writes = writes::Writes::begin(handler, &mut a, mode != "batch", read_only)?;
         let check_tabs = writes.has_outputs() || a["filename"].is_string();
-        if check_tabs && (mode == "live" || self.live.connected()) {
-            writes.protect_open(handler, &a, &self.open_documents().await?)?;
+        if check_tabs {
+            let tabs = {
+                let session = self.session.lock().await;
+                writes.protect_recovery(&session.recovery, &a)?;
+                session.tabs()
+            };
+            if mode == "session" {
+                writes.protect_open(handler, &a, &tabs)?;
+            } else {
+                writes.protect_other(&a, &tabs)?;
+            }
+            if mode == "live" {
+                writes.protect_open(handler, &a, &self.open_documents().await?)?;
+            } else if self.live.connected() {
+                writes.protect_other(&a, &self.open_documents().await?)?;
+            }
         }
         // Export changes files but must treat the source canvas as read-only.
         let temporary_inputs = read_only
@@ -332,33 +383,49 @@ impl Editor {
             || (handler == "select" && a["action"] == "save")
             || (handler == "save_sprite" && a["copy"] == true);
         let mut reply = self.invoke(handler, mode, &a, temporary_inputs).await?;
-        // The editor may have connected or opened the target while batch rendered.
-        if mode == "batch" && check_tabs && self.live.connected() {
-            writes.protect_open(handler, &a, &self.open_documents().await?)?;
-        }
         let token = reply.as_object_mut().and_then(|o| o.remove("pendingSave"));
-        let mut saved = match writes.verify(handler, reply) {
+        // Never query the worker holding a pending save. A GUI tab may
+        // have appeared while the headless process rendered.
+        let verified = async {
+            if mode == "session"
+                && ((handler == "save_sprite" && a["copy"] != true)
+                    || (handler == "new_sprite" && a["file"].is_string()))
+            {
+                ensure!(
+                    token
+                        .as_ref()
+                        .is_some_and(|t| t.is_string() && *t == a["_stage"]["file"]),
+                    "missing session save confirmation token"
+                );
+            }
+            if mode != "live" && check_tabs && self.live.connected() {
+                writes.protect_other(&a, &self.open_documents().await?)?;
+            }
+            writes.verify(handler, reply)
+        }
+        .await;
+        let mut saved = match verified {
             Ok(saved) => saved,
             Err(err) => {
                 if let Some(token) = token {
                     let abort = json!({"token":token, "abort":true});
                     if let Err(cleanup) = self.invoke("finish_save", mode, &abort, false).await {
-                        return Err(err.context(format!("Could not cancel live save: {cleanup}")));
+                        return Err(err.context(format!("Could not cancel {mode} save: {cleanup}")));
                     }
                 }
                 return Err(err);
             }
         };
         if let Some(token) = token {
-            // Only acknowledge the live save after publication. Never save back
+            // Only acknowledge the document save after publication. Never save back
             // through a staging file that may now be linked to a published file.
-            let dir = tempfile::tempdir().context("Files written, cannot finalize live tab")?;
+            let dir = tempfile::tempdir().context("Files written, cannot finalize document")?;
             let request =
                 json!({"token":token,"dir":dir.path(),"revision":writes.published_revision()?});
             let mut reply = self
                 .invoke("finish_save", mode, &request, false)
                 .await
-                .context("Files written but live tab could not be marked saved")?;
+                .context("Files written but document could not be marked saved")?;
             let summary = reply["result"].take();
             if handler == "save_sprite" {
                 saved["result"]["sprite"] = summary;
@@ -371,10 +438,16 @@ impl Editor {
         }
         if closing {
             // Re-check isModified in Lua, even if a caller also sent discardChanges.
-            return Ok(present(
-                self.invoke("close_sprite", mode, &json!({"sprite":a["sprite"]}), false)
-                    .await?,
-            ));
+            saved = self
+                .invoke("close_sprite", mode, &json!({"sprite":a["sprite"]}), false)
+                .await?;
+        }
+        if mode == "session" {
+            self.session
+                .lock()
+                .await
+                .complete(name, &a, temporary_inputs, &mut saved)
+                .await?;
         }
         Ok(present(saved))
     }
@@ -386,7 +459,7 @@ impl Editor {
         read_only: bool,
     ) -> Result<Value> {
         let mut request = json!({"tool":name,"args":args,"readOnly":read_only});
-        if mode == "live" {
+        if mode != "batch" {
             let source = if name == "open_sprite" {
                 &args["file"]
             } else {
@@ -398,6 +471,15 @@ impl Editor {
                 {
                     request["inputs"][file] = json!({"file":file,"revision":revision});
                 }
+            }
+            if mode == "session" {
+                let mut session = self.session.lock().await;
+                if session::opening(name) {
+                    session
+                        .start(self.exe.as_deref().context(MISSING)?, &self.work)
+                        .await?;
+                }
+                return session.request(&request).await;
             }
             let limit = if name == "ask_user" {
                 seconds(args, "timeoutSeconds", Duration::from_secs(300))?

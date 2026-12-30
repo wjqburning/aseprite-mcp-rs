@@ -5,7 +5,7 @@ description: Build or edit Aseprite animations, frame timing, tweens, mirrored t
 
 # Edit the timeline
 
-In grouped calls, put the short `kind` and its fields inside `operation`. Use Aseprite MCP with an explicit live sprite ID or disk path. Call `inspect_sprite` with `kind=info` and `kind=cels`. Read existing points and events with `inspect_metadata` (`kind=anchors` or `kind=events`, `action=list`) before rearranging frames. Frame numbers are one-based. Set durations in milliseconds.
+In grouped calls, put the short `kind` and its fields inside `operation`. Use Aseprite MCP with a live sprite ID, a session handle or a disk path. Call `inspect_sprite` with `kind=info` and `kind=cels`. Read existing points and events with `inspect_metadata` (`kind=anchors` or `kind=events`, `action=list`) before rearranging frames. Frame numbers are one-based. Set durations in milliseconds.
 
 - Ensure both keyframes exist on the target layer. Use `edit_frames` (`kind=add`) for missing slots. `edit_animation` (`kind=tween`) transforms the first key's artwork toward the last key's position and opacity. Preserve occupied intermediate cels unless replacement was requested.
 - Use `edit_tags_and_slices` (`kind=add_tag`) for a playback range. Give `edit_animation` (`kind=mirror`) both `tag` and a fresh `newTag` to append the opposite direction. Omitting `newTag` mirrors in place. Anchor positions mirror with the artwork, but event payload text stays the same. Check directional labels.

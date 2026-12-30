@@ -5,7 +5,7 @@ description: Review Aseprite sprites and animations for pixel differences, foot 
 
 # Inspect before suggesting fixes
 
-In grouped calls, put the short `kind` and its fields inside `operation`. Use Aseprite MCP read-only calls. Target an open sprite ID with `backend="live"` for unsaved work or an existing file with `backend="batch"`. Use `inspect_sprite` (`kind=info`) to identify frame numbers, tags and playback direction. Limit the check to the requested range.
+In grouped calls, put the short `kind` and its fields inside `operation`. Use Aseprite MCP read-only calls. Target an open sprite ID with `backend="live"` for a GUI tab, the handle with `backend="session"` for a headless draft or an existing file with `backend="batch"`. Use `inspect_sprite` (`kind=info`) to identify frame numbers, tags and playback direction. Limit the check to the requested range.
 
 - Run `analyze_frames` (`kind=validate`) on the tag or ordered frames. Set `loop=false` for a one-shot. Separate timing and clipping issues from intentional holds or isolated highlights.
 - For foot sliding, list `inspect_metadata` (`kind=anchors`) points first. Check the named foot only over planted frames. `maxAnchorDrift` is measured from the first available point. A missing anchor or moving silhouette alone cannot establish sliding.

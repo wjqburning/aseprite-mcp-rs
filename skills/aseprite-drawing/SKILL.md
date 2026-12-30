@@ -5,10 +5,10 @@ description: Draw or edit Aseprite pixel art, shapes, text, selections and outli
 
 # Edit pixels on the intended cel
 
-In grouped calls, put the short `kind` and its fields inside `operation`. Use `inspect_sprite` (`kind=info`) on the target in Aseprite MCP. Specify the live sprite ID for unsaved work or a batch file path for disk edits. Confirm the canvas dimensions, editable layer and frame. Layers and frames start at 1. Pixel coordinates start at (0, 0) in the top left. Check `inspect_sprite` (`kind=cels`) for linked images before editing one frame. Unlink only when the requested change should be independent.
+In grouped calls, put the short `kind` and its fields inside `operation`. Use `inspect_sprite` (`kind=info`) on the target in Aseprite MCP. For a headless draft pass `backend="session"` and the handle as `sprite`. Use a live ID for a GUI tab or a batch path for disk edits. Confirm the canvas dimensions, editable layer and frame. Layers and frames start at 1. Pixel coordinates start at (0, 0) in the top left. Check `inspect_sprite` (`kind=cels`) for linked images before editing one frame. Unlink only when the requested change should be independent.
 
 - Use `draw` with `kind=pixels` for exact samples or a legend and rows for a block. Choose `kind=shapes` for geometry and `kind=text` for lettering. Use `edit_colors` (`kind=outline`) for an edge on one layer. Limit the frame range explicitly when outlining a single pose.
-- Use `set_selection` and `edit_selection` (`kind=modify`) in a live session for a persistent selection. For a file-based transform supply `rect` to `edit_selection` (`kind=transform`). Pixels outside the canvas are clipped.
+- Use `set_selection` and `edit_selection` (`kind=modify`) in live or session mode for a persistent selection. For a file-based transform supply `rect` to `edit_selection` (`kind=transform`). Pixels outside the canvas are clipped.
 - Group supported edits in `apply_batch` for one transaction. Put the qualified ID (e.g. `draw.pixels`) in `tool` and the fields in `args`. Put the target and backend on the outer request. Inspect the rendered result with `preview` (`kind=png`) and verify small areas using `inspect_sprite` (`kind=pixels`) on the edited layer.
 
 Example for frame 1 of a writable RGB sprite with layer `ink`

@@ -5,7 +5,7 @@ description: Export Aseprite art to PNG, GIF, generic sprite sheets or Unreal En
 
 # Deliver the right files
 
-In grouped calls, put the short `kind` and its fields inside `operation`. Use Aseprite MCP. Check the source dimensions, frame range, tag direction and destination. Target a connected live sprite ID for unsaved edits or a disk path for batch work. Confirm the output directory exists and avoid unrelated file collisions.
+In grouped calls, put the short `kind` and its fields inside `operation`. Use Aseprite MCP. Check the source dimensions, frame range, tag direction and destination. Target a live sprite ID, a session handle or a batch path. Use `backend="session"` to export the current headless draft. Exporting does not save the editable canvas. Confirm the output directory exists and avoid unrelated file collisions.
 
 - Use `export_assets` (`kind=image`) for rendered frames. Use `export_assets` (`kind=sheet`) with `textureFilename` and optionally `dataFilename` for custom layouts and JSON. Check trim and padding against the consuming engine.
 - Use `export_assets` (`kind=gif`) with a new `.gif` path for a looping preview. Compare source and encoded durations. GIF uses 10 ms timing, binary transparency and a limited palette.

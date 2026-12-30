@@ -5,7 +5,7 @@ description: Extract, organize or remap Aseprite colors and palettes, including 
 
 # Choose between palette edits and pixel edits
 
-In grouped calls, put the short `kind` and its fields inside `operation`. Use Aseprite MCP. Read `inspect_sprite` (`kind=info`) and `inspect_sprite` (`kind=palette`) for the target live ID or file. Inspect the color mode and transparency before choosing a mapping. Palette indices start at 0.
+In grouped calls, put the short `kind` and its fields inside `operation`. Use Aseprite MCP. Read `inspect_sprite` (`kind=info`) and `inspect_sprite` (`kind=palette`) for the target live ID, headless session handle or file. Inspect the color mode and transparency before choosing a mapping. Palette indices start at 0.
 
 - Use `analyze_frames` (`kind=palette`) on a reference frame for visible colors in frequency order. It ignores transparent pixels. Its `colors` array can seed `edit_palette` (`kind=set`), but frequency order may differ from existing indexed artwork.
 - For palette structure use `edit_palette` (`kind=entries`). Keep pixel remapping enabled when sorting indexed entries to preserve appearance. Editing a shared palette entry can affect many frames.

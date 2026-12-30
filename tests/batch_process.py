@@ -1,4 +1,5 @@
 """Exercise the real MCP transport and process supervisor with deterministic child failures."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -81,6 +82,41 @@ class BatchProcess(unittest.TestCase):
             self.assertEqual(len(children), len(before) + 1, "unexpected retry")
             self.assertTrue(exited(int(children[-1])), "process still running after RPC returned")
 
+    def test_session_frame_faults_reap_without_replay(self):
+        with self.server(900) as c:
+            for mode, error in [("session_timeout", "timed out"), ("session_wrong_id", "ID mismatch"),
+                                ("session_broken", "expected value"), ("session_eof", "session closed")]:
+                with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, error):
+                    self.call(c, mode, "open_sprite", backend="session", file="input.aseprite")
+        self.assertEqual((self.folder / "session-log").read_text().splitlines(),
+                         ["ping", "open_sprite"] * 4)
+
+    def test_cancel_during_session_save(self):
+        (self.folder / "scenario").write_text("session_cancel")
+        with self.server() as c:
+            h = c.call("open_sprite", backend="session", file="input.aseprite")["handle"]
+            def send(request_id, tool, **args):
+                req = dict(jsonrpc="2.0", id=request_id, method="tools/call",
+                           params=dict(name=tool, arguments=dict(backend="session", sprite=h, **args)))
+                c.p.stdin.write(json.dumps(req).encode() + b"\n")
+            send(501, "save_sprite", file="saved.png")
+            deadline = time.monotonic() + 5
+            while not (self.folder / "dispatched").exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+            c.rpc("notifications/cancelled", {"requestId":501, "reason":"test"}, notice=True)
+            send(502, "inspect_sprite", operation={"kind":"info"})
+            (self.folder / "resume").touch()
+            while True:
+                reply = json.loads(read_rpc_line(c.p.stdout, c.pending, deadline))
+                if reply.get("id") == 502:
+                    self.assertIn("result", reply)
+                    self.assertFalse(reply["result"].get("isError"), reply)
+                    break
+            self.assertEqual((self.folder / "saved.png").read_bytes(), b"replacement")
+            self.assertEqual((self.folder / "session-log").read_text().splitlines(),
+                             ["ping","open_sprite","save_sprite","finish_save","get_sprite_info"])
+
     def test_batch_profiles_are_private_and_removed(self):
         with patch.dict(os.environ, ASEPRITE_USER_DIR="/unused", ASEPRITE_USER_FOLDER="/unused"):
             with self.server() as first, self.server() as second:
@@ -96,7 +132,7 @@ class BatchProcess(unittest.TestCase):
     def test_exit_timeout_preserves_target_and_releases_lock(self):
         target = self.folder / "existing.png"
         target.write_bytes(b"original")
-        args = dict(backend="batch", operation=dict(kind="blank", width=2, height=2, file=str(target)))
+        args = dict(backend="batch", overwrite=True, operation=dict(kind="blank", width=2, height=2, file=str(target)))
         with self.server() as c:
             start = time.monotonic()
             with self.assertRaisesRegex(RuntimeError, "exit after script completion"):

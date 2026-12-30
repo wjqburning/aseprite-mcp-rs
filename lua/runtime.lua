@@ -1,9 +1,8 @@
 -- Aseprite MCP runtime.
--- Runs inside Aseprite, either in --batch mode (one process per call, see
--- runner.lua) or inside the GUI through the bridge extension. Rust resolves
--- grouped tools to individual operations before calling a Lua handler.
+-- Used by runner.lua (one call), session.lua (persistent headless) and
+-- the GUI bridge. Rust resolves grouped tools to individual handlers.
 
-local MCP = { version = "0.8.0", mode = "batch", handlers = {} }
+local MCP = { version = "0.9.0", mode = "batch", handlers = {} }
 
 ----------------------------------------------------------------------
 -- JSON (plain Lua tables; Aseprite's json.decode returns userdata proxies)
@@ -187,6 +186,68 @@ local function fail(fmt, ...)
   error(select("#", ...) > 0 and string.format(fmt, ...) or fmt, 0)
 end
 MCP.fail = fail
+
+-- The native encoder writes a 16-bit UTF-8 byte length (also for property
+-- names and nested strings). Lua's # counts bytes, including non-ASCII text.
+local function native_strings(value, field)
+  if type(value) == "string" then
+    if value:find("\0", 1, true) then fail("%s cannot contain NUL", field) end
+    if #value > 65535 then fail("%s exceeds the native limit of 65535 UTF-8 bytes", field) end
+  elseif type(value) == "table" then
+    for k,v in pairs(value) do native_strings(k, field); native_strings(v, field) end
+  end
+  return value
+end
+
+local function native_integer(n, field, lo, hi)
+  if type(n) ~= "number" or n % 1 ~= 0 or n < lo or n > hi then
+    fail("%s must be an integer in %d..%d for native storage", field, lo, hi)
+  end
+  return n
+end
+
+local function native_size(w, h, field)
+  native_integer(w,field..".width",1,65535)
+  native_integer(h,field..".height",1,65535)
+end
+
+local function check_position(x, y)
+  native_integer(x,"cel.x",-32768,32767)
+  native_integer(y,"cel.y",-32768,32767)
+end
+
+local function native_position(x, y)
+  check_position(x,y)
+  return Point(x,y)
+end
+
+local function validate_metadata(tool, a)
+  if tool == "batch_operations" then
+    for _,step in ipairs(a.operations) do validate_metadata(step.handler,step.args) end
+    return
+  end
+  for _,key in ipairs({"data","name","layerName","newTag","properties","pluginKey"}) do
+    native_strings(a[key],key)
+  end
+  if tool == "properties" then
+    native_strings(a.values,"values")
+    native_strings(a.keys,"keys")
+  end
+  if tool == "new_sprite" and a.frames then native_integer(a.frames,"frames",1,65535) end
+  if tool == "update_cel" and a.zIndex then native_integer(a.zIndex,"zIndex",-32768,32767) end
+  if tool == "set_sprite_properties" then
+    local p, g = a.pixelRatio, a.gridBounds
+    if p then
+      native_integer(p.width,"pixelRatio.width",1,255)
+      native_integer(p.height,"pixelRatio.height",1,255)
+    end
+    if g then
+      native_integer(g.x,"gridBounds.x",-32768,32767)
+      native_integer(g.y,"gridBounds.y",-32768,32767)
+      native_size(g.width,g.height,"gridBounds")
+    end
+  end
+end
 
 local function enum_name(enum, value)
   for k, v in pairs(enum) do if v == value then return k end end
@@ -460,6 +521,28 @@ local function walk_layers(container, out, prefix)
   return out
 end
 MCP.walk_layers = walk_layers
+
+-- Commands can move cels and synthesize names without going through the
+-- individual setters. Check the actual result while rollback is still possible.
+local function native_document(spr)
+  native_size(spr.width,spr.height,"canvas")
+  native_integer(#spr.frames,"frames",1,65535)
+  for _,entry in ipairs(walk_layers(spr, {})) do
+    native_strings(entry.layer.name,"layer name")
+  end
+  for _,cel in ipairs(spr.cels) do
+    local pos, img = cel.position, cel.image
+    check_position(pos.x,pos.y)
+    native_size(img.width,img.height,"cel")
+  end
+end
+
+local function document_edit(spr, label, edit)
+  app.transaction(label, function()
+    edit()
+    native_document(spr)
+  end)
+end
 
 function MCP.layer_path(layer)
   local parts = { layer.name }
@@ -870,6 +953,8 @@ end
 function MCP.grow_image(spr, cel, rect)
   local b = cel.bounds
   local u = rect and b:union(rect) or b
+  check_position(u.x,u.y)
+  native_size(u.width,u.height,"cel")
   if u.x == b.x and u.y == b.y and u.width == b.width and u.height == b.height then
     return cel.image:clone(), Point(b.x, b.y)
   end
@@ -898,6 +983,8 @@ end
 
 -- A new cel only enters the document once all pixel writes have succeeded.
 local function commit_image(spr, layer, frame, img, pos)
+  check_position(pos.x,pos.y)
+  native_size(img.width,img.height,"cel")
   local cel = layer:cel(frame)
   if cel then writable_frame(layer,frame) end
   app.transaction("MCP edit", function()
@@ -1084,10 +1171,12 @@ local function expect_files(file, count)
   if single_image[app.fs.fileExtension(file):lower()] then MCP.ctx.expectedFiles = count end
 end
 
+local function persistent() return MCP.mode == "live" or MCP.mode == "session" end
+
 -- Only documents created by this call can be discarded on failure.
 local function created_sprite(spr)
   if not spr then fail("Could not create sprite") end
-  if MCP.mode == "live" then MCP.ctx.created = spr end
+  if persistent() then MCP.ctx.created = spr end
   return spr
 end
 
@@ -1130,14 +1219,15 @@ local pending_save
 local function save_document(spr, file, field, copy)
   local path = MCP.ctx.stage[field] or file
   if path ~= file then expect_files(file, #spr.frames) end
-  if copy then return spr:saveCopyAs(path) end
   local ext = app.fs.fileExtension(file):lower()
+  if ext == "ase" or ext == "aseprite" then native_document(spr) end
+  if copy then return spr:saveCopyAs(path) end
   -- Staged frame sequences are rejected by Rust after validating all output names.
   if ext ~= "ase" and ext ~= "aseprite" and not (ext == "png" and flat_png(spr)) and
      not (path ~= file and single_image[ext] and #spr.frames > 1) then
     fail("Save as .aseprite to preserve editable data. For an image use export_assets or copy=true with a different file")
   end
-  if path ~= file and MCP.mode == "live" then
+  if path ~= file and persistent() then
     local source = documents[spr.id] and documents[spr.id].source
     local original = source and norm_path(source.file) == norm_path(file)
     local current = norm_path(spr.filename) == norm_path(file)
@@ -1146,6 +1236,9 @@ local function save_document(spr, file, field, copy)
     if (original and (not source.revision or source.revision ~= MCP.ctx.revision)) or
        (current and not original and (MCP.ctx.revision or (spr.hasAssociatedFile and not source))) then
       fail("File changed on disk or original version unknown. Save as a new .aseprite file")
+    end
+    if not original and MCP.ctx.revision and not MCP.ctx.args.overwrite then
+      fail("File already exists. Use overwrite=true to replace it")
     end
     if spr:saveCopyAs(path) == false then fail("Save failed for " .. file) end
     pending_save = {id=spr.id, previous=spr.filename, file=file, token=path, created=MCP.ctx.created}
@@ -1186,7 +1279,7 @@ function MCP.dispatch(reqText)
   MCP.ctx = { touched = {}, output = {}, args = args, inCall = true, stage = args._stage or {} }
   MCP.ctx.inputs, MCP.ctx.revision = req.inputs or {}, args._revision
   args._stage, args._revision = nil, nil
-  if MCP.mode == "live" and next(documents) then
+  if persistent() and next(documents) then
     local open = {}
     for _, spr in ipairs(app.sprites) do open[spr.id] = true end
     for id in pairs(documents) do if not open[id] then documents[id] = nil end end
@@ -1198,11 +1291,12 @@ function MCP.dispatch(reqText)
   local function drop_floating()
     if mutates and app.isUIAvailable then pcall(function() app.command.Apply() end) end
   end
-  drop_floating()
   local ok2, result = xpcall(function()
+    validate_metadata(req.tool,args)
+    drop_floating()
     local function run() return h.fn(args) end
     local r = MCP.quietly(function()
-      if req.readOnly and MCP.mode == "live" then return with_inputs(run) end
+      if req.readOnly and persistent() then return with_inputs(run) end
       return run()
     end)
     drop_floating()
@@ -1245,6 +1339,15 @@ function MCP.dispatch(reqText)
   if not okEnc then
     discard_created(MCP.ctx.created)
     return json.encode({ ok = false, error = "Could not encode result: " .. tostring(text) })
+  end
+  if MCP.maxReply and #text > MCP.maxReply then
+    -- Keep framing intact. An edit that already ran must still checkpoint.
+    if ok2 and mutates and not req.readOnly then
+      return json.encode({ok=true,result={resultOmitted=true,reason="Edit applied. Reply exceeds 32 MiB"}})
+    end
+    discard_created(MCP.ctx.created)
+    pending_save = nil
+    return json.encode({ok=false,error="Session reply exceeds 32 MiB. Request a smaller region or fewer frames"})
   end
   return text
 end
@@ -1468,11 +1571,12 @@ end)
 
 handler("close_sprite", false, function(a)
   local spr = MCP.sprite(a.sprite)
-  if spr.isModified and not a.discardChanges then
+  if (spr.isModified or (MCP.mode == "session" and not spr.hasAssociatedFile)) and not a.discardChanges then
     fail("Sprite has unsaved changes; pass save=true or discardChanges=true")
   end
   local name = spr.filename
   MCP.ctx.touched[spr] = nil
+  MCP.last_selection[spr.id] = nil
   spr:close()
   return { closed = name }
 end)
@@ -1511,25 +1615,29 @@ handler("resize_sprite", true, function(a)
   if w and not h then h = math.floor(spr.height * w / spr.width + 0.5) end
   if h and not w then w = math.floor(spr.width * h / spr.height + 0.5) end
   if not w then fail("Pass width/height or scale") end
-  app.command.SpriteSize{ ui = false, width = w, height = h, method = a.method or "nearest", lockRatio = false }
+  native_size(w,h,"canvas")
+  document_edit(spr,"MCP resize sprite",function()
+    app.command.SpriteSize{ ui = false, width = w, height = h, method = a.method or "nearest", lockRatio = false }
+  end)
   return MCP.sprite_summary(spr)
 end)
 
 handler("canvas_size", true, function(a)
   local spr = MCP.sprite(a.sprite)
+  local left, top, right, bottom = a.left or 0, a.top or 0, a.right or 0, a.bottom or 0
   if a.width or a.height then
     local w, h = a.width or spr.width, a.height or spr.height
     local anchor = a.anchor or "center"
     local dx, dy = w - spr.width, h - spr.height
-    local left, top
     if anchor:find("left") then left = 0 elseif anchor:find("right") then left = dx else left = dx // 2 end
     if anchor:find("top") then top = 0 elseif anchor:find("bottom") then top = dy else top = dy // 2 end
-    app.command.CanvasSize{ ui = false, left = left, top = top, right = dx - left, bottom = dy - top,
-                            trimOutside = a.trimOutside or false }
-  else
-    app.command.CanvasSize{ ui = false, left = a.left or 0, top = a.top or 0, right = a.right or 0,
-                            bottom = a.bottom or 0, trimOutside = a.trimOutside or false }
+    right, bottom = dx - left, dy - top
   end
+  native_size(spr.width+left+right,spr.height+top+bottom,"canvas")
+  document_edit(spr,"MCP canvas size",function()
+    app.command.CanvasSize{ ui = false, left = left, top = top, right = right, bottom = bottom,
+                            trimOutside = a.trimOutside or false }
+  end)
   return MCP.sprite_summary(spr)
 end)
 
@@ -1538,18 +1646,25 @@ local function require_selection(spr)
   return spr.selection
 end
 
+local function crop_selection(spr)
+  local b = require_selection(spr).bounds
+  native_size(b.width,b.height,"canvas")
+  app.command.CropSprite()
+end
+
 handler("crop_sprite", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  if a.mode == "auto" or a.mode == "trim" then
-    app.command.AutocropSprite{ byGrid = a.byGrid or false }
-  elseif a.mode == "selection" then
-    require_selection(spr)
-    app.command.CropSprite()
-  else
-    local r = rect_in(a.rect, "rect")
-    if not r then fail("Pass rect, or mode='auto'/'selection'") end
-    spr:crop(r)
-  end
+  document_edit(spr,"MCP crop",function()
+    if a.mode == "auto" or a.mode == "trim" then
+      app.command.AutocropSprite{ byGrid = a.byGrid or false }
+    elseif a.mode == "selection" then
+      crop_selection(spr)
+    else
+      if not a.rect then fail("Pass rect, or mode='auto'/'selection'") end
+      native_size(a.rect.width,a.rect.height,"canvas")
+      spr:crop(rect_in(a.rect,"rect"))
+    end
+  end)
   return MCP.sprite_summary(spr)
 end)
 
@@ -1579,7 +1694,7 @@ handler("flip_rotate", true, function(a)
     if angle then app.command.Rotate{ ui = false, target = cmdTarget, angle = tostring(angle) } end
   end
   if target == "sprite" then
-    run("canvas")
+    document_edit(spr,"MCP flip/rotate",function() run("canvas") end)
   elseif target == "cel" then
     -- "mask" without a visible selection transforms the whole active cel.
     local saved = Selection()
@@ -1684,7 +1799,7 @@ handler("add_layer", true, function(a)
       if l.stackIndex ~= #spr.layers then l.stackIndex = #spr.layers end
     end
     if src then
-      local pos = Point(a.x or 0, a.y or 0)
+      local pos = native_position(a.x or 0, a.y or 0)
       if l.isReference then
         spr:newCel(l, frame, src, pos)
       else
@@ -1717,9 +1832,12 @@ handler("duplicate_layer", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local l = check_tree(MCP.layer(spr, a.layer))
   MCP.activate(spr, l, nil)
-  if app.command.DuplicateLayer() == false then fail("Cannot duplicate layer") end
-  local dup = app.layer
-  if a.name then dup.name = a.name end
+  local dup
+  document_edit(spr,"MCP duplicate layer",function()
+    if app.command.DuplicateLayer() == false then fail("Cannot duplicate layer") end
+    dup = app.layer
+    if a.name then dup.name = a.name end
+  end)
   return MCP.layer_info(dup)
 end)
 
@@ -1769,7 +1887,7 @@ local function save_track(spr, track, entries)
     if l.frame == r.frame then return l.name < r.name end
     return l.frame < r.frame
   end)
-  spr.properties(track.key)[track.field] = json.encode(entries)
+  spr.properties(track.key)[track.field] = native_strings(json.encode(entries),track.label)
 end
 
 local function copy_marker(p, n)
@@ -1795,9 +1913,20 @@ local function remap_tracks(spr, mapper, copyFrom, inserted)
   end
 end
 
-local function marker_handler(track)
-  return function(a)
+-- Direct property writes do not set isModified or enter the undo stack
+-- without a transaction. Nested calls join the surrounding batch.
+local function metadata_handler(name, mutates, fn)
+  handler(name, mutates, function(a)
     local spr = MCP.sprite(a.sprite)
+    if not mutates(a) then return fn(spr,a) end
+    local result
+    app.transaction("MCP metadata", function() result = fn(spr,a) end)
+    return result
+  end)
+end
+
+local function marker_handler(track)
+  return function(spr,a)
     local entries = read_track(spr, track)
     local values = a[track.field]
     if a.action == "list" then
@@ -1842,8 +1971,8 @@ local function marker_handler(track)
 end
 
 local function edits_track(a) return a.action ~= "list" end
-handler("manage_anchors", edits_track, marker_handler(anchorTrack))
-handler("animation_events", edits_track, marker_handler(eventTrack))
+metadata_handler("manage_anchors", edits_track, marker_handler(anchorTrack))
+metadata_handler("animation_events", edits_track, marker_handler(eventTrack))
 
 -- The server validates the operation allowlist and all individual schemas
 -- before dispatch. Run the handlers directly so only the outer dispatch saves.
@@ -1912,6 +2041,7 @@ end
 handler("add_frames", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local count = a.count or 1
+  native_integer(#spr.frames + count,"frames",1,65535)
   local at = a.at or (#spr.frames + 1)
   if at > #spr.frames + 1 then fail("'at' out of range") end
   if a.copyFrom then MCP.frame(spr, a.copyFrom) end
@@ -2022,8 +2152,9 @@ handler("update_cel", true, function(a)
     independent(l, {[f.frameNumber]=true})
   end
   app.transaction("MCP update cel", function()
-    if a.x ~= nil or a.y ~= nil then c.position = Point(a.x or c.position.x, a.y or c.position.y) end
-    if a.dx ~= nil or a.dy ~= nil then c.position = Point(c.position.x + (a.dx or 0), c.position.y + (a.dy or 0)) end
+    if a.x or a.y or a.dx or a.dy then
+      c.position = native_position((a.x or c.position.x) + (a.dx or 0), (a.y or c.position.y) + (a.dy or 0))
+    end
     if a.opacity ~= nil then c.opacity = a.opacity end
     if a.zIndex ~= nil then c.zIndex = a.zIndex end
     if a.color ~= nil then c.color = MCP.color(a.color) end
@@ -2118,7 +2249,7 @@ local function copy_cel(spr, a)
     img = MCP.convert_image(c.image,srcSpr,sl.isBackground,spr,dl.isBackground)
   end
   local pos = c.position
-  if a.x ~= nil or a.y ~= nil then pos = Point(a.x or pos.x, a.y or pos.y) end
+  if a.x ~= nil or a.y ~= nil then pos = native_position(a.x or pos.x, a.y or pos.y) end
   local nc, opacity = nil, c.opacity
   app.transaction("MCP copy cel",function()
     nc = spr:newCel(dl, df, img, pos)
@@ -2129,7 +2260,7 @@ end
 
 handler("copy_cel", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  if a.fromSprite ~= nil and MCP.mode == "live" then
+  if a.fromSprite ~= nil and persistent() then
     return with_inputs(function() return copy_cel(spr, a) end)
   end
   return copy_cel(spr, a)
@@ -2466,6 +2597,14 @@ end)
 -- Handlers: selection
 ----------------------------------------------------------------------
 
+local function move_bounds(spr, dx, dy)
+  local sel = require_selection(spr)
+  local moved = Selection()
+  moved:add(sel)
+  moved.origin = Point(sel.origin.x + dx, sel.origin.y + dy)
+  spr.selection = moved
+end
+
 handler("select", function(a) return a.action ~= "get" and a.action ~= "save" end, function(a)
   local spr = MCP.sprite(a.sprite)
   local sel = spr.selection
@@ -2525,10 +2664,7 @@ handler("select", function(a) return a.action ~= "get" and a.action ~= "save" en
     app.command.ModifySelection{ ui = false, modifier = a.modifier or "expand", quantity = a.quantity or 1,
                                  brush = a.brush or "circle" }
   elseif action == "move" then
-    local s = Selection()
-    s:add(sel)
-    s.origin = Point(sel.origin.x + (a.dx or 0), sel.origin.y + (a.dy or 0))
-    spr.selection = s
+    move_bounds(spr,a.dx or 0,a.dy or 0)
   elseif action == "get" then
     -- read only
   elseif action == "save" then
@@ -2591,6 +2727,7 @@ handler("select", function(a) return a.action ~= "get" and a.action ~= "save" en
   return res
 end)
 
+local transform_selection
 handler("selection_edit", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local layer = a.layer ~= nil and MCP.layer(spr, a.layer) or nil
@@ -2613,21 +2750,36 @@ handler("selection_edit", true, function(a)
   elseif act == "paste" then
     if a.x ~= nil then run(app.command.Paste, { x = a.x, y = a.y or 0 }) else run(app.command.Paste) end
   elseif act == "delete" then run(app.command.Clear)
-  elseif act == "fill" then
-    if a.color then app.fgColor = MCP.color(a.color) end
-    run(app.command.Fill)
-  elseif act == "stroke" then
-    if a.color then app.fgColor = MCP.color(a.color) end
-    run(app.command.Stroke)
-  elseif act == "move_content" or act == "move_bounds" then
+  elseif act == "fill" or act == "stroke" then
+    local command = act == "fill" and app.command.Fill or app.command.Stroke
+    if a.color then
+      local fg, bg = app.fgColor, app.bgColor
+      local ok, err = pcall(function()
+        app.fgColor = MCP.color(a.color)
+        run(command)
+      end)
+      app.fgColor, app.bgColor = fg, bg
+      if not ok then error(err,0) end
+    else
+      run(command)
+    end
+  elseif act == "move_bounds" then
+    move_bounds(spr,a.dx or 0,a.dy or 0)
+  elseif act == "move_content" then
     local dx, dy = a.dx or 0, a.dy or 0
-    local target = act == "move_content" and "content" or "boundaries"
-    if dx ~= 0 then run(app.command.MoveMask, { target = target, direction = dx > 0 and "right" or "left", units = "pixel", quantity = math.abs(dx), wrap = a.wrap or false }) end
-    if dy ~= 0 then run(app.command.MoveMask, { target = target, direction = dy > 0 and "down" or "up", units = "pixel", quantity = math.abs(dy), wrap = a.wrap or false }) end
+    if app.isUIAvailable then
+      if dx ~= 0 then run(app.command.MoveMask, { target = "content", direction = dx > 0 and "right" or "left", units = "pixel", quantity = math.abs(dx), wrap = a.wrap or false }) end
+      if dy ~= 0 then run(app.command.MoveMask, { target = "content", direction = dy > 0 and "down" or "up", units = "pixel", quantity = math.abs(dy), wrap = a.wrap or false }) end
+    elseif dx ~= 0 or dy ~= 0 then
+      -- MoveMask needs a GUI editor to compute the delta. Reuse the
+      -- transactional sampler so linked cels and transparent indices stay safe.
+      transform_selection(a)
+    end
   elseif act == "new_sprite" then run(app.command.NewSpriteFromSelection)
   elseif act == "new_layer_via_copy" then run(app.command.NewLayer, { viaCopy = true })
   elseif act == "new_layer_via_cut" then run(app.command.NewLayer, { viaCut = true })
-  elseif act == "crop" then run(app.command.CropSprite)
+  elseif act == "crop" then
+    document_edit(spr,"MCP crop",function() crop_selection(spr) end)
   else fail("Unknown selection_edit action '%s'", tostring(act)) end
   local res = { action = act, sprite = app.sprite and MCP.sprite_summary(app.sprite) or nil }
   if app.sprite and not app.sprite.selection.isEmpty then res.selection = rect_out(app.sprite.selection.bounds) end
@@ -2794,7 +2946,7 @@ handler("add_slice", true, function(a)
   app.transaction("MCP add slice", function()
     s = spr:newSlice(r)
     if src then
-      s.name = src.name .. " copy"
+      if not a.name then s.name = native_strings(src.name .. " copy","slice name") end
       if src.center then s.center = src.center end
       if src.pivot then s.pivot = src.pivot end
       if src.color then s.color = src.color end
@@ -3161,6 +3313,7 @@ handler("mirror_animation", true, function(a)
   local tag = a.tag and MCP.tag(spr, a.tag)
   if a.newTag then
     if not tag then fail("newTag requires a source tag") end
+    native_integer(#spr.frames+#list,"frames",1,65535)
     for _, t in ipairs(spr.tags) do
       if t.name == a.newTag then fail("Tag already exists") end
     end
@@ -3179,7 +3332,7 @@ handler("mirror_animation", true, function(a)
         check_size(total)
         local img = c.image:clone()
         img:flip(vertical and FlipType.VERTICAL or FlipType.HORIZONTAL)
-        local pos = vertical and Point(b.x, spr.height-b.y-b.height) or Point(spr.width-b.x-b.width, b.y)
+        local pos = vertical and native_position(b.x, spr.height-b.y-b.height) or native_position(spr.width-b.x-b.width, b.y)
         plan[#plan+1] = {cel=c, image=img, pos=pos, dest=target[n]}
       end
     end
@@ -3249,15 +3402,24 @@ local function sample_transform(src, area, mask, dst, origin, cx, cy, a)
   local img, pos = src.image, src.position
   local written = 0
   local spr = src.layer.sprite
-  for y = 0, spr.height-1 do
+  local viewport = a.wrap and area or spr.bounds
+  local last = viewport.x + viewport.width - 1
+  for y = viewport.y, viewport.y+viewport.height-1 do
     local run
-    for x = 0, spr.width-1 do
+    for x = viewport.x, last do
       local dx, dy = x+0.5-cx, y+0.5-cy
       local v = dy*cos - dx*sin
       local u = dx*cos + dy*sin - v*shear
       local tx, ty = math.floor(centerX+u/sx+1e-9), math.floor(centerY+v/sy+1e-9)
+      if a.wrap then
+        tx = area.x + (tx-area.x) % area.width
+        ty = area.y + (ty-area.y) % area.height
+      end
       local inside = tx >= area.x and ty >= area.y and tx < area.x+area.width and ty < area.y+area.height
                      and (not mask or mask:contains(tx,ty))
+      if a.wrap and inside ~= mask:contains(x,y) then
+        fail("Wrapped move would shift pixels outside the selection")
+      end
       if inside then
         if selection and not run then run = x end
         local ix, iy = tx-pos.x, ty-pos.y
@@ -3269,7 +3431,7 @@ local function sample_transform(src, area, mask, dst, origin, cx, cy, a)
           end
         end
       end
-      if run and (not inside or x == spr.width-1) then
+      if run and (not inside or x == last) then
         selection:add(Rectangle(run, y, (inside and x+1 or x)-run, 1))
         run = nil
       end
@@ -3279,7 +3441,7 @@ local function sample_transform(src, area, mask, dst, origin, cx, cy, a)
   return selection, written
 end
 
-handler("transform_selection", true, function(a)
+transform_selection = function(a)
   local spr = MCP.sprite(a.sprite)
   local layer = editable(MCP.layer(spr, a.layer))
   if layer.isBackground then fail("Transform requires a transparent layer") end
@@ -3310,7 +3472,8 @@ handler("transform_selection", true, function(a)
     if not a.rect then spr.selection = moved end
   end)
   return {bounds=rect_out(moved.bounds), writtenPixels=written}
-end)
+end
+handler("transform_selection", true, transform_selection)
 
 handler("tween_frames", true, function(a)
   local spr = MCP.sprite(a.sprite)
@@ -3347,7 +3510,7 @@ handler("tween_frames", true, function(a)
       sample_transform(first.cel,first.area,nil,img,Point(0,0),
         mix(first.x,last.x),mix(first.y,last.y),{degrees=(a.degrees or 0)*t})
       local b = img:shrinkBounds()
-      local cropped, pos = Image(img,b), Point(b.x,b.y)
+      local cropped, pos = Image(img,b), native_position(b.x,b.y)
       local c = layer:cel(n)
       if c then c.image, c.position = cropped, pos else c = spr:newCel(layer,n,cropped,pos) end
       c.opacity = math.floor(mix(first.cel.opacity,last.cel.opacity)+0.5)
@@ -3450,7 +3613,8 @@ end
 handler("snapshot", false, function(a)
   if a.action=="create" then
     local src = MCP.sprite(a.sprite)
-    src:saveCopyAs(a.file)
+    native_document(src)
+    if src:saveCopyAs(a.file) == false then fail("Could not write snapshot") end
     return {frames=#src.frames}
   end
   local current = a.action=="compare" and MCP.sprite(a.sprite)
@@ -4293,8 +4457,7 @@ local function props_table(p)
   return any and t or json.object({})
 end
 
-handler("properties", function(a) return a.action ~= "get" end, function(a)
-  local spr = MCP.sprite(a.sprite)
+metadata_handler("properties", function(a) return a.action ~= "get" end, function(spr,a)
   local obj = property_target(spr, a)
   local key = a.pluginKey
   local function P() if key then return obj.properties(key) end return obj.properties end

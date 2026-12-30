@@ -34,14 +34,25 @@ pub struct Bridge {
 
 impl Bridge {
     pub async fn new(port: u16, extension: PathBuf) -> Self {
+        let listener = if port == 0 {
+            None
+        } else {
+            Some(TcpListener::bind(("127.0.0.1", port)).await)
+        };
+        Self::from_listener(port, extension, listener)
+    }
+
+    fn from_listener(
+        port: u16,
+        extension: PathBuf,
+        listener: Option<std::io::Result<TcpListener>>,
+    ) -> Self {
         let (tx, state) = watch::channel(State {
             status: json!({"port":port,"listening":false,"connected":false}),
             tx: None,
         });
-        if port != 0 {
-            let first = TcpListener::bind(("127.0.0.1", port)).await;
-            let ready = first.is_ok();
-            if ready {
+        if let Some(first) = listener {
+            if first.is_ok() {
                 tx.send_modify(|s| s.status["listening"] = json!(true));
             }
             tokio::spawn(async move {
@@ -256,14 +267,14 @@ async fn live_protocol() -> Result<()> {
         connect_async,
         tungstenite::{Error, client::IntoClientRequest},
     };
-    let port = TcpListener::bind(("127.0.0.1", 0))
-        .await?
-        .local_addr()?
-        .port();
+    // Keep the ephemeral port reserved even while other tests spawn processes.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
     let root = tempfile::tempdir()?;
     #[cfg(windows)]
     windows::make_private(root.path())?;
-    let b = Bridge::new(port, root.path().to_owned()).await;
+    let b = Bridge::from_listener(port, root.path().to_owned(), Some(Ok(listener)));
+    assert_eq!(b.status()["listening"], true);
     let url = format!("ws://127.0.0.1:{port}");
     let request = |origin: &str| -> Result<_> {
         let mut req = url.as_str().into_client_request()?;

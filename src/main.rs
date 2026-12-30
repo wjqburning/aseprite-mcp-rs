@@ -4,6 +4,7 @@ mod editor;
 mod frames;
 mod output;
 mod reference;
+mod session;
 mod skills;
 #[cfg(windows)]
 mod windows;
@@ -14,7 +15,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use editor::Editor;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
 type Reply = CallToolResult;
@@ -33,6 +34,9 @@ fn media(meta: Value, mime: &str, data: &[u8]) -> Reply {
 }
 fn decode(raw: &[u8]) -> Result<Value> {
     let v: Value = serde_json::from_slice(raw).context("invalid Aseprite reply")?;
+    check_reply(v)
+}
+fn check_reply(v: Value) -> Result<Value> {
     ensure!(
         v["ok"] == true,
         "Aseprite: {} (output: {})",
@@ -43,7 +47,7 @@ fn decode(raw: &[u8]) -> Result<Value> {
     Ok(v)
 }
 fn present(mut v: Value) -> Reply {
-    if ["output", "saved", "warning"]
+    if ["output", "saved", "warning", "recoveryWarning"]
         .iter()
         .any(|k| !v[k].is_null())
     {
@@ -72,6 +76,9 @@ impl Catalog {
             ensure!(names.insert(t.name.clone()), "duplicate tool {}", t.name);
             // Keep dispatch metadata local. Only the public names belong in tools/list.
             let schema = std::sync::Arc::make_mut(&mut t.input_schema);
+            let session_capable = schema["properties"]["backend"]["enum"]
+                .as_array()
+                .is_some_and(|modes| modes.iter().any(|mode| mode == "session"));
             if let Some(op) = schema["properties"].get_mut("operation") {
                 for arm in op["anyOf"]
                     .as_array_mut()
@@ -82,6 +89,13 @@ impl Catalog {
                         .context("expected variant")?
                         .remove("x-handler")
                         .context("missing operation handler")?;
+                    if session_capable
+                        && let Some(hint) =
+                            session::operation_hint(handler.as_str().context("invalid handler")?)
+                    {
+                        let description = arm["description"].as_str().unwrap_or_default();
+                        arm["description"] = json!(format!("{description} {hint}"));
+                    }
                     let kind = arm["properties"]["kind"]["enum"][0]
                         .as_str()
                         .context("missing kind")?;
@@ -214,13 +228,13 @@ impl Catalog {
 struct Server {
     catalog: Catalog,
     skills: skills::Skills,
-    editor: Mutex<Editor>,
+    editor: Arc<Mutex<Editor>>,
 }
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_skills().build())
           .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"),env!("CARGO_PKG_VERSION")))
-          .with_instructions("For grouped tools put the short kind and its fields inside operation. Keep shared backend, sprite and save at the top level where listed. In apply_batch use a qualified step ID such as draw.pixels in tool and put its fields in args. Auto uses an attached editor, otherwise batch. Batch edits require a sprite file and save by default. Use backend=live for unsaved work. Coordinates are {x,y}, pixels are {x,y,color}. Frames and layers start at 1.")
+          .with_instructions("For grouped tools put the short kind and its fields inside operation. Keep shared backend, sprite and save at the top level where listed. In apply_batch use a qualified step ID such as draw.pixels in tool and put its fields in args. Auto uses an attached editor, otherwise batch. Batch edits require a sprite file and save by default. Use live for GUI tabs. For persistent headless work open or create one blank sprite with backend=session. Pass its handle as sprite and backend=session on each call, then save_sprite and close_sprite. Coordinates are {x,y}, pixels are {x,y,color}. Frames and layers start at 1.")
     }
     async fn list_skills(
         &self,
@@ -274,10 +288,20 @@ impl ServerHandler for Server {
             .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
         // Serialize the entire read/edit/save cycle, including the active canvas.
         let read_only = self.catalog.read_only(&request.name, &args);
+        let call = async {
+            let editor = self.editor.clone().lock_owned().await;
+            if args["backend"] == "session" {
+                // Once dispatched a cancelled client must not drop the lock,
+                // staging files or pending acknowledgement under the worker.
+                tokio::spawn(async move { editor.call(&name, args, read_only).await }).await?
+            } else {
+                editor.call(&name, args, read_only).await
+            }
+        };
         let result = tokio::select! {
             biased;
-            _=ctx.ct.cancelled()=>Err(anyhow::anyhow!("request cancelled")),
-            r=async{self.editor.lock().await.call(&name,args,read_only).await}=>r
+            _ = ctx.ct.cancelled() => Err(anyhow::anyhow!("request cancelled")),
+            r = call => r,
         };
         Ok(result
             .unwrap_or_else(|e| Reply::error(vec![ContentBlock::text(format!("{e:#}"))]))
@@ -295,10 +319,22 @@ fn main() -> Result<()> {
     result
 }
 async fn run() -> Result<()> {
+    let editor = Arc::new(Mutex::new(Editor::new().await?));
+    let idle = editor.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if let Ok(e) = idle.try_lock()
+                && let Err(err) = e.session.lock().await.idle().await
+            {
+                eprintln!("session idle cleanup: {err:#}");
+            }
+        }
+    });
     let server = Server {
         catalog: Catalog::new()?,
         skills: skills::Skills::new()?,
-        editor: Mutex::new(Editor::new().await?),
+        editor: editor.clone(),
     };
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -309,7 +345,12 @@ async fn run() -> Result<()> {
         svc.waiting().await?;
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {r=run=>r,_=term.recv()=>Ok(()),_=tokio::signal::ctrl_c()=>Ok(())}
+    let result = tokio::select! {r=run=>r,_=term.recv()=>Ok(()),_=tokio::signal::ctrl_c()=>Ok(())};
+    let clean = async { editor.lock().await.session.lock().await.shutdown().await };
+    tokio::time::timeout(Duration::from_secs(3), clean)
+        .await
+        .context("editor shutdown timed out")??;
+    result
 }
 #[cfg(test)]
 mod tests {

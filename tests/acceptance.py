@@ -65,7 +65,8 @@ def read_rpc_line(stream, pending, deadline):
 
 class Client:
     def __init__(self, binary, folder, live, env=None, *, discover=False):
-        settings = {**os.environ, "ASEPRITE_MCP_PORT": "41234" if live else "0", **(env or {})}
+        port = os.environ.get("ASEPRITE_TEST_PORT", "41234") if live else "0"
+        settings = {**os.environ, "ASEPRITE_MCP_PORT": port, **(env or {})}
         self.batch_limit = int(settings.get("ASEPRITE_MCP_BATCH_TIMEOUT_MS", TIMEOUTS["batch_ms"])) / 1000
         self.live_limit = int(settings.get("ASEPRITE_MCP_LIVE_TIMEOUT_MS", TIMEOUTS["live_ms"])) / 1000
         self.p = subprocess.Popen([binary], cwd=folder, stdin=subprocess.PIPE,
@@ -199,7 +200,7 @@ def batch_checks(c, root):
     call = c.call
     status = call("get_status")
     assert status["batch"]["mode"] == "batch"
-    assert status["batch"]["runtime"] == "0.8.0"
+    assert status["batch"]["runtime"] == "0.9.0"
     fails("not connected", call, "inspect_editor", backend="live", operation=dict(kind="state"))
     (root / "bad.aseprite").write_bytes(bytes(128))
     for out, error in [("new.aseprite", "invalid or incomplete"), ("new.png", "native out path")]:
@@ -318,7 +319,7 @@ def batch_checks(c, root):
         file="atlas.png", frameWidth=16, frameHeight=16, saveAs="atlas.aseprite"))
     assert call("inspect_sprite", backend="batch", sprite="atlas.aseprite", operation=dict(kind="info"))["frames"] == 2
 
-    a = make("tiles.aseprite")
+    a = make("palette-tiles.aseprite")
     a("edit_palette", operation=dict(kind="set", colors=["#000000", "#ff0000", "#00ff00"], replace=True))
     assert a("inspect_sprite", operation=dict(kind="palette"))["size"] == 3
     a("edit_palette", operation=dict(kind="entries", action="add", colors=["#010203"]))
@@ -360,7 +361,9 @@ def output_checks(edit, root):
     second.rmdir()
     fails("requires one file", edit, "save_sprite", file=output)
     assert first.read_bytes() == b"original" and not second.exists() and not third.exists()
-    result = edit("save_sprite", copy=True, file=output)
+    fails("overwrite=true", edit, "save_sprite", copy=True, file=output)
+    assert first.read_bytes() == b"original" and not second.exists() and not third.exists()
+    result = edit("save_sprite", copy=True, file=output, overwrite=True)
     assert "saved" not in result
     assert result["files"] == [str(first), str(second), str(third)]
     assert all(f.read_bytes().startswith(b"\x89PNG") for f in (first, second, third))
@@ -906,6 +909,15 @@ def integrity_checks(c, root, binary):
                                     op("inspect_metadata.events", action="list")])
     assert stamp("target.aseprite") == before
 
+    # A metadata rename is a writeback in Batch, including through aliases.
+    fails("overwrite=true", edit, "edit_metadata",
+          operation=dict(kind="sprite", filename="source.aseprite", data="rejected"))
+    assert stamp("source.aseprite") == original
+    edit("edit_metadata", operation=dict(kind="sprite", filename="renamed.aseprite", data="fresh"))
+    assert c.call("inspect_sprite", backend="batch", sprite="renamed.aseprite",
+                  operation=dict(kind="info"))["data"] == "fresh"
+    assert stamp("target.aseprite") == before
+
     (root / "blocked").write_text("file, not directory")
     fails("output directory", blank, "blocked/out.aseprite")
     fails("output directory", edit, "save_sprite", copy=True, file="blocked/out.aseprite")
@@ -1433,7 +1445,11 @@ def live_scope_checks(live, root, baseline):
         assert all(Path(f).is_file() for f in saved["files"])
         current = edit("inspect_sprite", operation=dict(kind="info"))
         assert current["modified"] and not current["hasFile"] and current["filename"] == info["filename"]
-        saved = edit("save_sprite", file=disk)
+        original = Path(disk).read_bytes()
+        fails("overwrite=true", edit, "save_sprite", file=disk)
+        assert original == Path(disk).read_bytes()
+        assert not edit("inspect_sprite",operation=dict(kind="info"))["hasFile"]
+        saved = edit("save_sprite", file=disk, overwrite=True)
         assert saved["sprite"]["filename"] == disk and not saved["sprite"]["modified"]
         before = Path(disk).read_bytes()
         for copy in (False, True):
@@ -1720,6 +1736,7 @@ def live_document_checks(c, live, root):
         external = path.read_bytes()
         assert live("open_sprite", file=str(path))["id"] == sid
         fails("changed on disk", live, "save_sprite", sprite=sid, file=str(path))
+        fails("changed on disk", live, "save_sprite", sprite=sid, file=str(path), overwrite=True)
         fails("changed on disk", live, "close_sprite", sprite=sid, save=True)
         info = live("inspect_sprite", sprite=sid, operation=dict(kind="info"))
         assert info["modified"] and info["data"] == "unsaved"
@@ -1744,12 +1761,69 @@ def live_document_checks(c, live, root):
     print("Live hidden artwork, open-file conflicts, external replacement and Save As passed")
 
 
+def persistent_edit_checks(c, root, backend):
+    path = root / f"{backend}-transactions.aseprite"
+    sid = c.call("create_sprite", backend=backend, operation=dict(
+        kind="blank", file=str(path), width=16, height=16, background="#ee3300", layerName="ink"))["id"]
+
+    def edit(tool, **kw):
+        return c.call(tool, backend=backend, sprite=sid, **kw)
+
+    def info():
+        return edit("inspect_sprite", operation=dict(kind="info"))
+
+    try:
+        for kind, values in [
+            ("properties", dict(values={"note":"一"})),
+            ("anchors", dict(name="foot", points=[dict(frame=1, x=2, y=4)])),
+            ("events", dict(name="hit", events=[dict(frame=1, payload="impact")]))
+        ]:
+            query = dict(kind=kind, action="get" if kind == "properties" else "list")
+            old = edit("inspect_metadata", operation=query)
+            before = info()
+            assert not before["modified"]
+            tool = "edit_metadata" if kind == "properties" else "edit_animation_tracks"
+            edit(tool, operation=dict(kind=kind, action="set", **values))
+            current = edit("inspect_metadata", operation=query)
+            assert current != old and info()["modified"]
+            assert info()["undoSteps"] == before["undoSteps"] + 1
+            fails("unsaved", edit, "close_sprite")
+            if backend == "session":
+                draft = c.call("get_status")["session"]["draft"]
+                assert c.call("inspect_metadata", backend="batch", sprite=draft, operation=query) == current
+            edit("undo_redo", action="undo")
+            assert edit("inspect_metadata", operation=query) == old and not info()["modified"]
+            edit("undo_redo", action="redo")
+            assert edit("inspect_metadata", operation=query) == current
+            edit("save_sprite")
+            assert c.call("inspect_metadata", backend="batch", sprite=str(path), operation=query) == current
+
+        before, disk = info(), path.read_bytes()
+        for operation, error in [
+            (dict(kind="resize_bounds", width=40000, anchor="right"), "cel.x"),
+            (dict(kind="resize_bounds", bottom=65520), "canvas.height"),
+            (dict(kind="resize_image", scale=4096), "canvas.width"),
+            (dict(kind="crop", rect=bounds(0,0,65537,1)), "canvas.width")
+        ]:
+            fails(error, edit, "edit_canvas", operation=operation)
+            assert info() == before
+        fails("NUL", edit, "edit_metadata", operation=dict(kind="properties", action="set",
+              values={"note":"a\0b"}))
+        assert info() == before and path.read_bytes() == disk
+        if backend == "session":
+            assert c.call("get_status")["session"]["draft"] is None
+    finally:
+        edit("close_sprite", discardChanges=True)
+    print(f"{backend} metadata undo, close protection, saved values and geometry rollback passed")
+
+
 def live_checks(c, root, baseline=()):
     def live(tool, /, **args):
         return c.call(tool, backend="live", **args)
 
     assert live("inspect_editor", operation=dict(kind="state"))["ui"]
     assert live("inspect_editor", operation=dict(kind="sprites")) == list(baseline), "unexpected editor documents"
+    persistent_edit_checks(c, root, "live")
     live_creation_checks(live, root)
     live_export_checks(c, live, root)
     live_input_checks(c, live, root)
