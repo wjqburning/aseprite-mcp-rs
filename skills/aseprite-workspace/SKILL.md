@@ -23,3 +23,5 @@ Example for a disk document in a fresh directory
 {"name":"inspect_metadata","arguments":{"backend":"batch","sprite":"demo.aseprite","operation":{"kind":"snapshot_diff","action":"compare","file":"before.aseprite"}}}
 {"name":"manage_snapshots","arguments":{"backend":"batch","action":"restore","file":"before.aseprite","out":"recovered.aseprite"}}
 ```
+
+For review before replacing an original, open a saved native file with backend=session and draft=true. Preview changes, then inspect_metadata with kind=snapshot_diff and action=review, omitting file. Explain the changes and limits of visible-frame comparison. Only on a request to write back, pass the returned reviewId to save_sprite on that handle without file, overwrite or copy. The user must approve the MCP form. On conflict or unavailable confirmation, offer a new native path or discard. Never bypass review with another backend.

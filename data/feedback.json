@@ -4,6 +4,7 @@
   "additionalProperties": false,
   "required": ["frame"],
   "properties": {
+    "delta": { "type": "string", "pattern": "^(start|[0-9a-f]{32})$", "description": "Optional incremental preview. Pass start or the last preview.delta.id. Replace patch bounds, including alpha. Unchanged has no image." },
     "frame": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Frame number after the entire edit." },
     "include": {
       "type": "array",

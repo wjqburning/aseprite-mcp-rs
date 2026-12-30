@@ -145,3 +145,23 @@ PNG 预览只渲染指定的裁剪区域，最多 16 兆像素，单边不超过
 Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tokio-tungstenite、image 和 gif。版本见 [Cargo.toml](../Cargo.toml) 和 [Cargo.lock](../Cargo.lock)。
 
 工具定义由 [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp) 的工具清单转换，沿用其 Lua 运行时、桥接扩展、命令和偏好数据，修正了多边形选择行为。原 MIT 声明见 [LICENSE](../LICENSE)。内嵌的 [Aseprite API 文档](https://github.com/aseprite/api) 保留[独立许可](../data/api/LICENSE.txt)。本项目不含 Aseprite 应用程序。
+
+## 草稿审阅和增量 PNG（未发布）
+
+用同一条 MCP 连接，从磁盘上最后保存的原稿创建独立的 Session 画布。Live 标签页里的未保存内容不会进入草稿。下面依次用返回的 handle 和 reviewId 替换 H、R。
+
+```json
+{"name":"open_sprite","arguments":{"backend":"session","draft":true,"file":"hero.aseprite"}}
+{"name":"draw","arguments":{"backend":"session","sprite":"H","operation":{"kind":"pixels","frame":1,"pixels":[{"x":1,"y":1,"color":"#22aa44"}]}}}
+{"name":"preview","arguments":{"backend":"session","sprite":"H","operation":{"kind":"png","frame":1}}}
+{"name":"inspect_metadata","arguments":{"backend":"session","sprite":"H","operation":{"kind":"snapshot_diff","action":"review"}}}
+{"name":"save_sprite","arguments":{"backend":"session","sprite":"H","reviewId":"R"}}
+```
+
+向用户展示可见画面、帧时长、画布、标签、锚点和事件的变化。单独检查相关帧和图层，合成结果相同也可能存在隐藏内容或其他元数据的变化。审阅沿用快照对比的限制，最多 512 帧。每次写回都会替换整个原稿。继续编辑、撤销、重新审阅、关闭或尝试确认后，旧编号失效。写回成功后继续编辑仍需重新审阅。
+
+- **确认**需要可信客户端支持服务端发起的 MCP 表单。用户须在 60 秒内勾选 `replaceOriginal` 并同意。拒绝、取消、超时或不支持表单都会保留原稿。工具参数无法代替确认。启用 Live 时，需保持连接并关闭原稿标签页。纯无头环境（端口 0）无法检查其他编辑器，确认前请检查未保存内容。
+- **另存**时用 `save_sprite` 指定全新的原生文件路径，省略 `reviewId`，后续按普通文档编辑。仍会检查版本冲突、别名、恢复文件和打开的标签页。外部修改过原稿时，先另存，再比较两个版本。
+- **放弃**时用 `close_sprite` 并指定 `discardChanges:true`。断连后先核对磁盘和 `get_status.session.recoveryFiles`，已批准的写回可能已经完成。恢复副本只保留作品，恢复到新路径无法继承写回授权。
+
+能拼接 PNG 的客户端可在 `preview` 中指定 sprite、单帧、`kind:"png"` 和 `operation.delta:"start"`，也可在编辑时使用含预览的 `feedback.delta:"start"`。保存解码图像，下次传回 `delta.id`，编辑响应中该字段位于 `feedback.preview` 下。full 替换整图，patch 要先核对 base，再按从零开始的显示像素 bounds 覆盖全部 RGBA 字节，包括透明像素。unchanged 仅返回文本。每次都更新编号。丢包时单独请求 start 预览，切勿重放编辑。每条连接保留一张基图，60 秒过期。目标或显示参数变化时重新返回完整图。默认仍发完整图。见[测量方法](benchmark.zh-CN.md)。

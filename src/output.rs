@@ -53,6 +53,12 @@ fn stage_for(file: &Path) -> Result<tempfile::TempDir> {
 }
 impl Editor {
     pub async fn snapshot(&self, mode: &str, mut args: Value) -> Result<Reply> {
+        let review = args["action"] == "review";
+        if review {
+            ensure!(mode == "session", "draft review requires backend=session");
+            args["file"] = json!(self.session.lock().await.review_file()?);
+            args["action"] = json!("compare");
+        }
         let file = PathBuf::from(args["file"].as_str().context("missing snapshot file")?);
         ensure!(native(&file), "expected a .aseprite or .ase snapshot");
         let action = args["action"].as_str().context("missing action")?;
@@ -90,6 +96,9 @@ impl Editor {
             meta["savedTo"] = json!(dest);
         }
         meta["file"] = json!(file);
+        if review {
+            self.session.lock().await.issue_review(&mut meta)?;
+        }
         Ok(text(meta))
     }
     pub async fn export_unreal(&self, mode: &str, a: &Value) -> Result<Reply> {

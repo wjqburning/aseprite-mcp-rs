@@ -19,3 +19,5 @@ Example for three frames
 {"name":"analyze_frames","arguments":{"backend":"batch","sprite":"demo.aseprite","operation":{"kind":"compare","from":1,"to":3,"scale":2}}}
 {"name":"analyze_frames","arguments":{"backend":"batch","sprite":"demo.aseprite","operation":{"kind":"stats","frame":1}}}
 ```
+
+Use full PNGs for visual inspection. Only a client that reconstructs RGBA patches should request delta=start with an explicit sprite and frame. Keep the returned delta.id and matching pixels together. Replace the patch including transparent bytes, advance the ID even on unchanged, and request a new full preview if the base is lost.

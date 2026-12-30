@@ -72,19 +72,143 @@ impl Sequence {
     }
 }
 
+struct Baseline {
+    key: Value,
+    id: String,
+    image: RgbaImage,
+    created: std::time::Instant,
+}
+#[derive(Default)]
+pub(crate) struct PreviewCache(std::sync::Mutex<Option<Baseline>>);
+
+pub(crate) struct Increment<'a> {
+    cache: &'a PreviewCache,
+    key: Value,
+    base: String,
+}
+impl PreviewCache {
+    // One opt-in image per stdio connection, at most 2048² RGBA pixels.
+    pub fn expire(&self) {
+        if let Ok(mut slot) = self.0.lock()
+            && slot
+                .as_ref()
+                .is_some_and(|s| s.created.elapsed() >= Duration::from_secs(60))
+        {
+            *slot = None;
+        }
+    }
+    pub fn request(&self, mode: &str, a: &Value) -> Result<Option<Increment<'_>>> {
+        let opts = a.get("feedback").unwrap_or(a);
+        let Some(base) = opts["delta"].as_str() else {
+            return Ok(None);
+        };
+        ensure!(
+            !a["sprite"].is_null()
+                && opts["frame"].is_number()
+                && ["frames", "from", "to", "tag"]
+                    .iter()
+                    .all(|k| opts[*k].is_null()),
+            "delta requires an explicit sprite and single frame"
+        );
+        ensure!(
+            opts["include"]
+                .as_array()
+                .is_none_or(|list| list.iter().any(|v| v == "preview")),
+            "delta requires preview feedback"
+        );
+        let key = json!([
+            mode,
+            a["sprite"],
+            opts["frame"],
+            opts["layer"],
+            opts["crop"],
+            number(opts, "maxSize", 512),
+            opts["checkerboard"] != false,
+            opts["pixelGrid"] != false
+        ]);
+        Ok(Some(Increment {
+            cache: self,
+            key,
+            base: base.to_owned(),
+        }))
+    }
+}
+
+fn preview_png(
+    image: RgbaImage,
+    meta: &mut Value,
+    request: Option<&Increment<'_>>,
+) -> Result<Option<Vec<u8>>> {
+    let Some(req) = request else {
+        return Ok(Some(encode_png(&image)?));
+    };
+    let mut slot = req
+        .cache
+        .0
+        .lock()
+        .map_err(|_| anyhow::anyhow!("preview cache unavailable"))?;
+    let id = session::random_id()?;
+    let (w, h) = image.dimensions();
+    let mut info = json!({"id":id,"kind":"full","width":w,"height":h});
+    let mut region = None;
+    if let Some(old) = slot.as_ref().filter(|s| {
+        s.id == req.base
+            && s.key == req.key
+            && s.image.dimensions() == (w, h)
+            && s.created.elapsed() < Duration::from_secs(60)
+    }) {
+        // Unlike visible-pixel statistics, a transport patch must preserve
+        // even RGB bytes under zero alpha.
+        let mut bounds = Bounds::default();
+        let mut count = 0u32;
+        for (i, (a, b)) in old.image.pixels().zip(image.pixels()).enumerate() {
+            if a != b {
+                bounds.include(i as u32 % w, i as u32 / w);
+                count += 1;
+            }
+        }
+        info["base"] = json!(old.id);
+        info["bounds"] = bounds.rect();
+        info["changedPixels"] = json!(count);
+        match bounds.0 {
+            None => info["kind"] = json!("unchanged"),
+            Some((x, y, r, b)) if (r - x + 1, b - y + 1) != (w, h) => {
+                info["kind"] = json!("patch");
+                region = Some(imageops::crop_imm(&image, x, y, r - x + 1, b - y + 1).to_image());
+            }
+            _ => {}
+        }
+    }
+    let bytes = if info["kind"] == "unchanged" {
+        None
+    } else {
+        Some(encode_png(region.as_ref().unwrap_or(&image))?)
+    };
+    meta["delta"] = info;
+    *slot = Some(Baseline {
+        key: req.key.clone(),
+        id,
+        image,
+        created: std::time::Instant::now(),
+    });
+    Ok(bytes)
+}
+
 // The temporary image belongs to one dispatch, independent of any save path.
-pub(crate) struct Feedback {
+pub(crate) struct Feedback<'a> {
     dir: tempfile::TempDir,
     options: Value,
+    increment: Option<Increment<'a>>,
 }
-impl Feedback {
-    pub fn prepare(args: &mut Value) -> Result<Option<Self>> {
+impl<'a> Feedback<'a> {
+    pub fn prepare(args: &mut Value, increment: Option<Increment<'a>>) -> Result<Option<Self>> {
         let Some(request) = args.get_mut("feedback") else {
             return Ok(None);
         };
         let task = Self {
             dir: tempfile::tempdir()?,
             options: request.take(),
+            increment,
         };
         *request = json!({"out":task.path(),"frame":task.options["frame"],"checkBounds":task.wants("validate")});
         Ok(Some(task))
@@ -149,13 +273,20 @@ impl Feedback {
         let mut meta = json!({"frames":s.frames,"columns":1,"rows":1,"gap":0,
             "frameWidth":s.width,"frameHeight":s.height,"width":s.width,"height":s.height});
         let image = preview_image(&images[0], &self.options, &mut meta);
+        let bytes = preview_png(image, &mut meta, self.increment.as_ref())?;
         result["preview"] = meta;
-        Ok(Some(encode_png(&image)?))
+        Ok(bytes)
     }
 }
 
 impl Editor {
-    pub async fn preview(&self, name: &str, mode: &str, mut a: Value) -> Result<Reply> {
+    pub async fn preview(
+        &self,
+        name: &str,
+        mode: &str,
+        mut a: Value,
+        increment: Option<Increment<'_>>,
+    ) -> Result<Reply> {
         let d = tempfile::tempdir()?;
         let out = d.path().join("preview.png");
         a["out"] = json!(out);
@@ -169,7 +300,11 @@ impl Editor {
             "preview exceeds 16 megapixels; request a crop"
         );
         let src = image::open(out)?.into_rgba8();
-        png(&preview_image(&src, &a, &mut meta), meta)
+        let image = preview_image(&src, &a, &mut meta);
+        Ok(match preview_png(image, &mut meta, increment.as_ref())? {
+            Some(bytes) => media(meta, "image/png", &bytes),
+            None => text(meta),
+        })
     }
 }
 
@@ -524,9 +659,82 @@ mod tests {
         )?)
     }
     #[test]
+    #[ignore = "local timing experiment, run in release mode with --nocapture"]
+    fn preview_costs() -> Result<()> {
+        use std::{hint::black_box, time::Instant};
+        let cache = PreviewCache::default();
+        let mut opts = json!({"sprite":"a","frame":1,"delta":"start","maxSize":512});
+        let mut meta = json!({});
+        let mut source = RgbaImage::from_fn(64, 64, |x, y| {
+            let [_, r, g, b] = (x * 13791 + y * 2718281).to_be_bytes();
+            Rgba([r, g, b, 255])
+        });
+        let mut samples = [Duration::ZERO; 4];
+        for i in 0..=50 {
+            source.put_pixel(7, 4, Rgba([i, 0, 0, 255]));
+            let t = Instant::now();
+            let image = preview_image(&source, &opts, &mut meta);
+            let rendered = Instant::now();
+            black_box(encode_png(&image)?);
+            let encoded = Instant::now();
+            black_box(preview_png(
+                image,
+                &mut meta,
+                cache.request("batch", &opts)?.as_ref(),
+            )?);
+            let patched = Instant::now();
+            black_box(analyze(&source, 1, "analyze_sprite", &opts)?);
+            let measured = Instant::now();
+            if i != 0 {
+                samples[0] += rendered - t;
+                samples[1] += encoded - rendered;
+                samples[2] += patched - encoded;
+                samples[3] += measured - patched;
+                assert_eq!(meta["delta"]["kind"], "patch");
+            }
+            opts["delta"] = meta["delta"]["id"].clone();
+        }
+        eprintln!(
+            "mean Rust display, full PNG, delta+PNG, stats: {:?}",
+            samples.map(|v| v / 50)
+        );
+        Ok(())
+    }
+    #[test]
+    fn incremental_png_preserves_hidden_channels_and_resets() -> Result<()> {
+        let cache = PreviewCache::default();
+        let mut opts = json!({"sprite":"a","frame":1,"delta":"start"});
+        let mut meta = json!({});
+        let mut im = RgbaImage::new(64, 64);
+        let send = |args: &Value, image: &RgbaImage, meta: &mut Value| {
+            preview_png(image.clone(), meta, cache.request("batch", args)?.as_ref())
+        };
+        assert!(send(&opts, &im, &mut meta)?.is_some());
+        opts["delta"] = meta["delta"]["id"].clone();
+        im.put_pixel(63, 0, Rgba([12, 34, 56, 0]));
+        let patch = image::load_from_memory(&send(&opts, &im, &mut meta)?.unwrap())?.into_rgba8();
+        assert_eq!(patch.dimensions(), (1, 1));
+        assert_eq!(patch.get_pixel(0, 0), im.get_pixel(63, 0));
+        assert_eq!(meta["delta"]["bounds"]["x"], 63);
+        // Replaying a consumed baseline, even with identical pixels, resynchronizes.
+        assert!(send(&opts, &im, &mut meta)?.is_some());
+        assert_eq!(meta["delta"]["kind"], "full");
+        opts["delta"] = meta["delta"]["id"].clone();
+        opts["sprite"] = json!("b");
+        assert!(send(&opts, &im, &mut meta)?.is_some());
+        opts["delta"] = meta["delta"]["id"].clone();
+        assert!(send(&opts, &im, &mut meta)?.is_none());
+        opts["delta"] = meta["delta"]["id"].clone();
+        cache.0.lock().unwrap().as_mut().unwrap().created -= Duration::from_secs(61);
+        cache.expire();
+        assert!(cache.0.lock().unwrap().is_none());
+        assert!(send(&opts, &im, &mut meta)?.is_some());
+        Ok(())
+    }
+    #[test]
     fn feedback_uses_original_pixels_for_stats_and_checks() -> Result<()> {
         let mut args = json!({"feedback":{"frame":2,"maxSize":64}});
-        let task = Feedback::prepare(&mut args)?.unwrap();
+        let task = Feedback::prepare(&mut args, None)?.unwrap();
         assert_eq!(args["feedback"]["checkBounds"], true);
         let mut image = RgbaImage::new(2, 1);
         image.put_pixel(1, 0, Rgba([1, 2, 3, 128]));
@@ -559,7 +767,7 @@ mod tests {
     #[test]
     fn feedback_failure_preserves_committed_result() -> Result<()> {
         let mut args = json!({"feedback":{"frame":1}});
-        let task = Feedback::prepare(&mut args)?.unwrap();
+        let task = Feedback::prepare(&mut args, None)?.unwrap();
         let path = task.path();
         std::fs::write(&path, b"bad png")?;
         let reply = task.finish(json!({"ok":true,"result":{"steps":[1,2]},

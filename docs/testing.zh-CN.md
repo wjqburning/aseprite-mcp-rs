@@ -79,3 +79,7 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 ## 进程与压力测试
 
 完成 release 构建后，用 `python3 tests/batch_process.py` 模拟进程卡住、无效响应和管道被继承，无需启动 Aseprite。服务端和验收客户端共用 `data/timeouts.json` 的默认值。客户端额外预留 10 秒用于清理及错误返回。可选的 `python3 tests/batch_stress.py` 会用真实 Aseprite 测量 1,410 次调用，包含两个客户端并发的场景。
+
+## 草稿与预览验收
+
+构建 release 二进制后，用专用空编辑器依次执行 `python3 -B tests/incremental.py --stress --live` 和 `python3 -B tests/review.py --stress --live`。纯无头测试可省略 --live。前者将每次重建的图像与全新完整 PNG 对比。后者用临时原生文件和模拟表单客户端检查确认、取消、断连、重复请求、另存、冲突及 Live 未保存内容隔离。模拟表单不能代替具体客户端的界面验收。

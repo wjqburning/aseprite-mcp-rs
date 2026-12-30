@@ -1644,6 +1644,10 @@
         "file": {
           "type": "string"
         },
+        "draft": {
+          "type": "boolean",
+          "description": "Session only. Review a native disk file on an isolated canvas. Use inspect_metadata snapshot_diff action=review before requesting writeback, or save to a new native file."
+        },
         "oneFrame": {
           "type": "boolean",
           "description": "Load only the first frame"
@@ -1677,6 +1681,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "reviewId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "Single-use session draft review. Omit file, copy and overwrite. Requires an explicit human confirmation via MCP form."
+        },
         "overwrite": {
           "type": "boolean",
           "description": "Allow replacing other existing files on Save As or copy, including numbered frames. Not needed for the associated file. Disk conflicts still fail."
@@ -6081,7 +6090,7 @@
               "x-handler": "properties"
             },
             {
-              "description": "Compare the sprite against a native checkpoint, including frame timing, pixels, tags and anchors.",
+              "description": "Compare with a native checkpoint (file required), or review a session draft against its original (omit file) to get a one-use reviewId.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -6093,7 +6102,8 @@
                 "action": {
                   "type": "string",
                   "enum": [
-                    "compare"
+                    "compare",
+                    "review"
                   ]
                 },
                 "file": {
@@ -6102,11 +6112,10 @@
                 }
               },
               "additionalProperties": false,
-              "required": [
-                "kind",
-                "action",
-                "file"
-              ],
+              "required": ["kind", "action"],
+              "if": { "properties": { "action": { "const": "compare" } } },
+              "then": { "required": ["file"] },
+              "else": { "not": { "required": ["file"] } },
               "x-handler": "snapshot"
             }
           ]
@@ -7278,6 +7287,11 @@
                   "enum": [
                     "png"
                   ]
+                },
+                "delta": {
+                  "type": "string",
+                  "pattern": "^(start|[0-9a-f]{32})$",
+                  "description": "For clients able to reconstruct PNGs. Use start, then delta.id with the same sprite and single frame. Replace patch bounds including alpha. Unchanged returns text only."
                 },
                 "layer": {
                   "anyOf": [

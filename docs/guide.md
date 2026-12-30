@@ -145,3 +145,23 @@ PNG previews render only the requested crop. The rendered region is limited to 1
 The Rust server uses the MCP Rust SDK (rmcp), yaml_serde, jsonschema, Tokio, tokio-tungstenite, image, and gif. See [Cargo.toml](../Cargo.toml) and [Cargo.lock](../Cargo.lock) for versions.
 
 The tool definitions were adapted from [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp). This project reuses its Lua runtime, bridge extension, command data, and preference data, with a fix for polygon selections. See the original [MIT license](../LICENSE). The embedded [Aseprite API documentation](https://github.com/aseprite/api) retains its [own license](../data/api/LICENSE.txt). Aseprite is distributed separately.
+
+## Draft review and incremental PNGs (unreleased)
+
+Start from the last saved native file on disk. The Session worker owns an independent canvas. An unsaved Live tab stays separate. Use the same MCP connection throughout. Replace H and R with the returned handle and reviewId.
+
+```json
+{"name":"open_sprite","arguments":{"backend":"session","draft":true,"file":"hero.aseprite"}}
+{"name":"draw","arguments":{"backend":"session","sprite":"H","operation":{"kind":"pixels","frame":1,"pixels":[{"x":1,"y":1,"color":"#22aa44"}]}}}
+{"name":"preview","arguments":{"backend":"session","sprite":"H","operation":{"kind":"png","frame":1}}}
+{"name":"inspect_metadata","arguments":{"backend":"session","sprite":"H","operation":{"kind":"snapshot_diff","action":"review"}}}
+{"name":"save_sprite","arguments":{"backend":"session","sprite":"H","reviewId":"R"}}
+```
+
+Show the user the visible frame and timing changes, canvas, tags, anchors and events. Inspect affected frames and layers separately. Hidden content or other metadata can change even if the composite matches. Review inherits the snapshot comparison limits, including 512 frames. Writeback replaces the entire native file. Each review expires on another edit, undo, review, close or attempted confirmation. A successful writeback keeps review protection for future edits.
+
+- **Confirm** using a trusted MCP client that supports server-initiated form elicitation. The person must accept and check `replaceOriginal` within 60 seconds. Decline, cancel, timeout and unavailable forms leave the original intact. No tool argument substitutes for approval. If Live is enabled it must be connected and the original closed. In a headless-only environment (port 0), the server cannot inspect other editors. Check for unsaved work before approving.
+- **Save As** with `save_sprite` and a fresh native `file` instead of `reviewId`. This moves the session to a normal document. Disk conflicts, aliases, recovery files and open tabs remain protected. For an external change, compare the new source and the saved alternative before merging.
+- **Discard** with `close_sprite` and `discardChanges:true`. After connection loss inspect the original and `get_status.session.recoveryFiles` before retrying. An approved save may already have finished. A recovery copy contains artwork only. Restoring it to a fresh path grants no writeback approval.
+
+For clients that can composite PNGs, set `operation.delta:"start"` on `preview` with `kind:"png"`, explicit sprite and frame, or `feedback.delta:"start"` with preview enabled. Send the returned `delta.id` (under `feedback.preview` for edits) next time. Keep the matching decoded image. A full PNG replaces it. For a patch verify `base`, then replace every RGBA byte at the zero-based display-pixel `bounds`, including transparent pixels. Unchanged returns text only. Always advance the ID. On loss, request a standalone preview with `start`. Never replay an edit to resync. One baseline per connection expires after 60 seconds or resets on a different target or display settings. Default previews stay complete. See [measurements](benchmark.md).

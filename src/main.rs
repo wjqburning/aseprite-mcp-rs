@@ -298,7 +298,7 @@ impl ServerHandler for Server {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let (name, args) = self
+        let (name, mut args) = self
             .catalog
             .resolve(&request.name, args)
             .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
@@ -319,6 +319,11 @@ impl ServerHandler for Server {
         }
         let call = async {
             let editor = self.editor.clone().lock_owned().await;
+            if name == "save_sprite" && args["reviewId"].is_string() {
+                // Serialize against edits, but never hold a filesystem lock
+                // while waiting for human input.
+                editor.approve_review(&mut args, &ctx.peer).await?;
+            }
             if args["backend"] == "session" {
                 // Once dispatched a cancelled client must not drop the lock,
                 // staging files or pending acknowledgement under the worker.
@@ -353,10 +358,11 @@ async fn run() -> Result<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            if let Ok(e) = idle.try_lock()
-                && let Err(err) = e.session.lock().await.idle().await
-            {
-                eprintln!("session idle cleanup: {err:#}");
+            if let Ok(e) = idle.try_lock() {
+                e.previews.expire();
+                if let Err(err) = e.session.lock().await.idle().await {
+                    eprintln!("session idle cleanup: {err:#}");
+                }
             }
         }
     });

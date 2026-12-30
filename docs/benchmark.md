@@ -43,3 +43,21 @@ python3 -B tests/headless.py --stress
 ```
 
 [Read the benchmark code](https://github.com/wjqburning/aseprite-mcp-rs/blob/v0.9.0/tests/headless.py). The script runs regression checks first. Compare results on the same machine and note the editor build, storage and background load.
+
+## Incremental PNG experiment (unreleased)
+
+On Apple Silicon with Aseprite 1.3.18.7-dirty-dev, a one-pixel edit in a deterministic high-detail 64 × 64 RGBA field reduced the median compact MCP result from 19,099 to 561 bytes (97.1%). Each backend alternated request order for 100 pairs. Times include rendering, encoding, local stdio transfer and JSON parsing, excluding the edit and client image reconstruction. Bytes include base64 and metadata, excluding the JSON-RPC envelope.
+
+| Backend | Full median ms | Patch median ms | Server RSS before → after 100 pairs (KiB) |
+| --- | ---: | ---: | ---: |
+| Batch | 67.965 | 67.851 | 21,904 → 22,000 |
+| Session | 0.621 | 0.550 | 21,760 → 21,792 |
+| Live | 8.283 | 7.917 | 22,416 → 22,592 |
+
+Full and reconstructed PNGs matched in every comparison, including a translucent dot, clearing it back to transparent, hiding a layer, a full-frame change and undo in Session and Live. A single changed display pixel produced a 1 × 1 patch. A full-frame change sent 19,317 bytes including delta metadata versus 19,091 normally. No change returned 377 bytes without a PNG.
+
+In fresh Session processes, 1024 × 1024 previews used median server RSS of 15,216 KiB for full and 19,328 KiB for incremental output (10 readings per mode after two warmups). RSS includes allocator effects and excludes editor processes. One RGBA baseline costs four bytes per display pixel, at most 16 MiB, until replaced or expired.
+
+A separate 50-iteration release microbenchmark at 512 × 512 averaged 4.872 ms for Rust display scaling and compositing, 1.519 ms for full PNG encoding, 0.885 ms for comparison plus patch encoding and 0.251 ms for original 64 × 64 pixel statistics. Aseprite still renders the full source. Rust already computes visible-pixel statistics. The independent reference dot gave one visible pixel, centroid (1, 2), perimeter 4 and the same bounds. Transport comparison also tracks RGB differences under zero alpha for exact reconstruction. Keep the existing analysis and full-preview default. Only opt in for clients that maintain a baseline and benefit from smaller responses. Another renderer would have to duplicate Aseprite layer, blend and undo semantics.
+
+Reproduce with a dedicated empty editor after building the release binary. Run `python3 -B tests/incremental.py --live --stress` and `cargo test --release --locked preview_costs -- --ignored --nocapture`. RSS samples use Unix ps. Timings vary with load and image content.

@@ -103,6 +103,7 @@ pub struct Editor {
     extension: PathBuf,
     timeouts: Timeouts,
     live: Bridge,
+    pub previews: frames::PreviewCache,
     pub session: Mutex<session::Session>,
 }
 impl Editor {
@@ -144,6 +145,7 @@ impl Editor {
         timeouts.live_ms = setting("ASEPRITE_MCP_LIVE_TIMEOUT_MS", timeouts.live_ms, 1, 3600000)?;
         Ok(Self {
             exe: executable(&home),
+            previews: frames::PreviewCache::default(),
             work,
             session: Mutex::new(session::Session::new(
                 &user,
@@ -250,8 +252,9 @@ impl Editor {
             "live" => "live",
             _ => anyhow::bail!("unknown backend"),
         };
+        let increment = self.previews.request(mode, &a)?;
         if mode == "session" {
-            self.session.lock().await.prepare(name, &mut a)?;
+            self.session.lock().await.prepare(name, &mut a, read_only)?;
         } else {
             ensure!(
                 !session::is_handle(&a["sprite"]),
@@ -259,7 +262,15 @@ impl Editor {
             );
         }
         self.paths(&mut a);
-        let result = self.dispatch(name, mode, a, read_only).await;
+        if a["draft"] == true {
+            ensure!(mode == "session", "draft requires backend=session");
+            let file = Path::new(a["file"].as_str().context("missing draft file")?);
+            ensure!(output::native(file), "draft requires .ase or .aseprite");
+            output::check_native(file)?;
+            a["_draftRevision"] =
+                json!(writes::input_revision(file).context("unknown original revision")?);
+        }
+        let result = self.dispatch(name, mode, a, read_only, increment).await;
         if mode == "session" && session::opening(name) && result.is_err() {
             // prepare already rejected any occupied session. An error here
             // can only leave a partially initialized new document.
@@ -274,6 +285,7 @@ impl Editor {
         mode: &str,
         mut a: Value,
         read_only: bool,
+        increment: Option<frames::Increment<'_>>,
     ) -> Result<Reply> {
         match name {
             "launch_aseprite" => return self.launch(&a).await,
@@ -328,14 +340,14 @@ impl Editor {
                 for item in a["items"].as_array_mut().context("missing items")? {
                     self.paths(item)
                 }
-                return self.preview(name, mode, a).await;
+                return self.preview(name, mode, a, None).await;
             }
             "compare_frames" | "preview_animation" | "analyze_sprite" | "validate_animation"
             | "extract_palette" => return self.inspect(name, mode, &a).await,
-            "render_preview" => return self.preview("render", mode, a).await,
+            "render_preview" => return self.preview("render", mode, a, increment).await,
             "clipboard" if a["action"] == "get_image" => {
                 if a["file"].is_null() {
-                    return self.preview(name, mode, a).await;
+                    return self.preview(name, mode, a, None).await;
                 }
                 a["out"] = a["file"].clone();
             }
@@ -366,10 +378,13 @@ impl Editor {
                 writes.protect_recovery(&session.recovery, &a)?;
                 session.tabs()
             };
-            if mode == "session" {
+            if mode == "session" && a["_freshDraft"] != true {
                 writes.protect_open(handler, &a, &tabs)?;
             } else {
                 writes.protect_other(&a, &tabs)?;
+            }
+            if a["_approved"] == true {
+                self.check_review_bridge()?;
             }
             if mode == "live" {
                 writes.protect_open(handler, &a, &self.open_documents().await?)?;
@@ -382,7 +397,7 @@ impl Editor {
             || matches!(handler, "export" | "export_sprite_sheet" | "save_palette")
             || (handler == "select" && a["action"] == "save")
             || (handler == "save_sprite" && a["copy"] == true);
-        let feedback = frames::Feedback::prepare(&mut a)?;
+        let feedback = frames::Feedback::prepare(&mut a, increment)?;
         let mut reply = self.invoke(handler, mode, &a, temporary_inputs).await?;
         let token = reply.as_object_mut().and_then(|o| o.remove("pendingSave"));
         // Never query the worker holding a pending save. A GUI tab may
@@ -398,6 +413,9 @@ impl Editor {
                         .is_some_and(|t| t.is_string() && *t == a["_stage"]["file"]),
                     "missing session save confirmation token"
                 );
+            }
+            if a["_approved"] == true {
+                self.check_review_bridge()?;
             }
             if mode != "live" && check_tabs && self.live.connected() {
                 writes.protect_other(&a, &self.open_documents().await?)?;
@@ -423,6 +441,9 @@ impl Editor {
             let dir = tempfile::tempdir().context("Files written, cannot finalize document")?;
             let request =
                 json!({"token":token,"dir":dir.path(),"revision":writes.published_revision()?});
+            if a["_approved"] == true {
+                a["_published"] = request["revision"].clone();
+            }
             let mut reply = self
                 .invoke("finish_save", mode, &request, false)
                 .await
@@ -454,6 +475,63 @@ impl Editor {
             Some(feedback) => feedback.finish(saved),
             None => present(saved),
         })
+    }
+    fn check_review_bridge(&self) -> Result<()> {
+        ensure!(
+            self.live.status()["port"] == 0 || self.live.connected(),
+            "Live disconnected. Reconnect to check open tabs or save to a new file"
+        );
+        Ok(())
+    }
+
+    pub async fn approve_review(&self, a: &mut Value, peer: &rmcp::Peer<RoleServer>) -> Result<()> {
+        let message = self.session.lock().await.take_review(a)?;
+        self.check_review_bridge()?;
+        if self.live.connected() {
+            let file = self.session.lock().await.review_file()?;
+            writes::Writes::check_new_outputs(&self.open_documents().await?, &[&file])?;
+        }
+        // Use the typed form request directly. The optional URL elicitation
+        // helpers would also pull in a URL parser and Unicode data.
+        let forms = peer
+            .peer_info()
+            .filter(|info| info.protocol_version < ProtocolVersion::V_2026_07_28)
+            .is_some_and(|info| {
+                info.capabilities
+                    .elicitation
+                    .as_ref()
+                    .is_some_and(|cap| cap.form.is_some() || cap.url.is_none())
+            });
+        ensure!(
+            forms,
+            "MCP form confirmation unavailable. Save to a new native file or discard the draft"
+        );
+        let requested_schema = ElicitationSchema::builder()
+            .required_bool("replaceOriginal")
+            .build()
+            .map_err(anyhow::Error::msg)?;
+        let prompt = ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message,
+            requested_schema,
+        };
+        let request = ServerRequest::ElicitRequest(ElicitRequest::new(prompt));
+        let response = timeout(Duration::from_secs(60), peer.send_request(request))
+            .await
+            .context("Draft approval timed out")?
+            .context("Draft approval unavailable")?;
+        let ClientResult::ElicitResult(response) = response else {
+            anyhow::bail!("Invalid draft confirmation")
+        };
+        ensure!(
+            response.action == ElicitationAction::Accept
+                && response
+                    .content
+                    .is_some_and(|v| v["replaceOriginal"] == true),
+            "Draft writeback not approved"
+        );
+        a["_approved"] = json!(true);
+        Ok(())
     }
     pub async fn invoke(
         &self,

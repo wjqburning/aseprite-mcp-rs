@@ -79,3 +79,7 @@ For mcp-lazy tests, point the launcher at the matching server version. The wrapp
 ## Process and stress tests
 
 After a release build, run `python3 tests/batch_process.py` to simulate stalled processes, invalid replies and inherited pipes without opening Aseprite. The server and test client share defaults in `data/timeouts.json`. The client adds 10 seconds for cleanup and error reporting. The optional `python3 tests/batch_stress.py` runs 1,410 measured calls with real Aseprite, including two concurrent clients.
+
+## Draft and preview checks
+
+After a release build run `python3 -B tests/incremental.py --stress --live` and `python3 -B tests/review.py --stress --live` sequentially with an empty dedicated editor. Omit --live for headless checks. The former reconstructs each response against a fresh full PNG. The latter uses disposable native files and a simulated form client to check approval, cancellation, lost connections, duplicate requests, Save As, conflicts and isolation from unsaved Live work. It does not certify a particular client's confirmation UI.
