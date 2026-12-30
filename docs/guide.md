@@ -155,13 +155,18 @@ Start from the last saved native file on disk. The Session worker owns an indepe
 {"name":"draw","arguments":{"backend":"session","sprite":"H","operation":{"kind":"pixels","frame":1,"pixels":[{"x":1,"y":1,"color":"#22aa44"}]}}}
 {"name":"preview","arguments":{"backend":"session","sprite":"H","operation":{"kind":"png","frame":1}}}
 {"name":"inspect_metadata","arguments":{"backend":"session","sprite":"H","operation":{"kind":"snapshot_diff","action":"review"}}}
+```
+
+Show the user the original path, previews and changes to visible frames, timing, canvas, tags, anchors and events. Inspect affected layers separately. Hidden content and other metadata can change even if the composite matches. Review inherits the snapshot comparison limits, including 512 frames. Wait for the user to choose whether to replace the whole original, save separately or discard.
+
+Only after explicit agreement to replace this version, call
+
+```json
 {"name":"save_sprite","arguments":{"backend":"session","sprite":"H","reviewId":"R"}}
 ```
 
-Show the user the visible frame and timing changes, canvas, tags, anchors and events. Inspect affected frames and layers separately. Hidden content or other metadata can change even if the composite matches. Review inherits the snapshot comparison limits, including 512 frames. Writeback replaces the entire native file. Each review expires on another edit, undo, review, close or attempted confirmation. A successful writeback keeps review protection for future edits.
-
-- **Confirm** using a trusted MCP client that supports server-initiated form elicitation. The person must accept and check `replaceOriginal` within 60 seconds. Decline, cancel, timeout and unavailable forms leave the original intact. No tool argument substitutes for approval. If Live is enabled it must be connected and the original closed. In a headless-only environment (port 0), the server cannot inspect other editors. Check for unsaved work before approving.
+- **Writeback** starts immediately. The client or agent obtains consent in the conversation. The server checks the reviewed version and cannot verify human consent. Editing, undo, another review, closing or losing the session invalidates the ID. A valid writeback attempt consumes it even on a conflict. Review again before another write. If Live is enabled it must be connected and the original closed. In a headless-only environment (port 0), check for unsaved work in other editors yourself.
 - **Save As** with `save_sprite` and a fresh native `file` instead of `reviewId`. This moves the session to a normal document. Disk conflicts, aliases, recovery files and open tabs remain protected. For an external change, compare the new source and the saved alternative before merging.
-- **Discard** with `close_sprite` and `discardChanges:true`. After connection loss inspect the original and `get_status.session.recoveryFiles` before retrying. An approved save may already have finished. A recovery copy contains artwork only. Restoring it to a fresh path grants no writeback approval.
+- **Discard** with `close_sprite` and `discardChanges:true`. After connection loss inspect the original and `get_status.session.recoveryFiles` before retrying. A dispatched save may already have finished. A recovery copy contains artwork only. Restoring it to a fresh path does not restore a review ID.
 
 For clients that can composite PNGs, set `operation.delta:"start"` on `preview` with `kind:"png"`, explicit sprite and frame, or `feedback.delta:"start"` with preview enabled. Send the returned `delta.id` (under `feedback.preview` for edits) next time. Keep the matching decoded image. A full PNG replaces it. For a patch verify `base`, then replace every RGBA byte at the zero-based display-pixel `bounds`, including transparent pixels. Unchanged returns text only. Always advance the ID. On loss, request a standalone preview with `start`. Never replay an edit to resync. One baseline per connection expires after 60 seconds or resets on a different target or display settings. Default previews stay complete. See [measurements](benchmark.md).

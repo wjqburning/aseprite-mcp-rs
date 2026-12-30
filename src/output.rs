@@ -97,7 +97,7 @@ impl Editor {
         }
         meta["file"] = json!(file);
         if review {
-            self.session.lock().await.issue_review(&mut meta)?;
+            meta["reviewId"] = json!(self.session.lock().await.issue_review()?);
         }
         Ok(text(meta))
     }

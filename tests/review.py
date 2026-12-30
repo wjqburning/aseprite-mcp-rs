@@ -1,11 +1,13 @@
-"""Real editor, disposable disk files, deterministic MCP form responses."""
+"""Review, write back and recover disposable drafts without MCP forms."""
 import argparse
 from contextlib import closing
+import json
 from pathlib import Path
+import socket
 import tempfile
 import time
 
-from acceptance import SERVER, Client, bounds, fails, session, wait_for_editor
+from acceptance import SERVER, Client, bounds, fails, read_rpc_line, session, wait_for_editor
 from headless import draw, state
 
 
@@ -32,23 +34,30 @@ def read(c, **target):
         frame=1, format="hex", rect=bounds(0, 0)))["rows"][0][0]
 
 
+def duplicate_writes(c, target, key):
+    """Submit the same reviewed save twice before reading either reply."""
+    ids = {c.idx + 1, c.idx + 2}
+    c.idx += 2
+    params = dict(name="save_sprite", arguments=dict(**target, reviewId=key))
+    requests = [dict(jsonrpc="2.0", id=i, method="tools/call", params=params) for i in ids]
+    c.p.stdin.write(b"".join(json.dumps(r).encode() + b"\n" for r in requests))
+    deadline = time.monotonic() + c.rpc_timeout(params)
+    replies = []
+    while ids:
+        msg = json.loads(read_rpc_line(c.p.stdout, c.pending, deadline))
+        if "id" not in msg:
+            continue
+        assert "method" not in msg and "result" in msg, msg
+        ids.remove(msg["id"])
+        replies.append(msg["result"])
+    errors = [r for r in replies if r.get("isError")]
+    assert len(errors) == 1 and "stale reviewId" in errors[0]["content"][-1]["text"], replies
+
+
 def exercise(server, root, count):
     path = root / "original.aseprite"
     alternative = root / "alternative.aseprite"
-    prompts = []
-    answer = "decline"
-
-    def form(params):
-        assert params["mode"] == "form" and str(path) in params["message"]
-        assert params["requestedSchema"]["required"] == ["replaceOriginal"]
-        prompts.append(params["message"])
-        if answer == "external":
-            path.write_bytes(original)
-        if answer in ("decline", "cancel"):
-            return dict(action=answer)
-        return dict(action="accept", content=dict(replaceOriginal=answer != "unchecked"))
-
-    with session(server, root, False, on_form=form) as c:
+    with session(server, root, False) as c:
         original = new_file(c, path)
         fails("requires backend=session", c.call, "open_sprite", file=str(path), draft=True, backend="batch")
         target = open_draft(c, path)
@@ -71,27 +80,33 @@ def exercise(server, root, count):
         stale = review(c, target)
         draw(c, handle, x=2)
         fails("stale reviewId", c.call, "save_sprite", **target, reviewId=stale)
-        assert not prompts
-        for answer in ("cancel", "unchecked", "decline"):
-            key = review(c, target)
-            fails("not approved", c.call, "save_sprite", **target, reviewId=key)
-            fails("stale reviewId", c.call, "save_sprite", **target, reviewId=key)
-            assert path.read_bytes() == original and recovery.exists()
-        answer = "accept"
+        stale = review(c, target)
+        key = review(c, target)
+        assert key != stale
+        fails("stale reviewId", c.call, "save_sprite", **target, reviewId=stale)
+        for extra in [dict(file=str(alternative)), dict(copy=False), dict(overwrite=True)]:
+            fails("without file", c.call, "save_sprite", **target, reviewId=key, **extra)
+        for mode in ("auto", "live", "batch"):
+            fails("requires backend=session", c.call, "save_sprite", backend=mode, sprite=str(path), reviewId=key)
+        fails("stale session handle", c.call, "save_sprite", backend="session", sprite="wrong", reviewId=key)
+        assert path.read_bytes() == original and recovery.exists() and not alternative.exists()
+        assert c.call("save_sprite", **target, reviewId=key)["reviewRequired"]
+        assert read(c, backend="batch", sprite=str(path)) == "#ff2200ff"
         for i in range(count):
             color = "#1166aa" if i % 2 == 0 else "#abcdef"
             draw(c, handle, color)
             key = review(c, target)
             assert read(c, **target) == color+"ff"
-            c.call("save_sprite", **target, reviewId=key)
+            duplicate_writes(c, target, key)
             assert not recovery.exists()
             fails("stale reviewId", c.call, "save_sprite", **target, reviewId=key)
             fails("requires review", c.call, "save_sprite", **target)
             assert read(c, backend="batch", sprite=str(path)) == color+"ff"
-        assert len(prompts) == count + 3
         draw(c, handle, "#020304")
-        answer = "external"
-        fails("changed on disk", c.call, "save_sprite", **target, reviewId=review(c, target))
+        key = review(c, target)
+        path.write_bytes(original)
+        fails("changed on disk", c.call, "save_sprite", **target, reviewId=key)
+        fails("stale reviewId", c.call, "save_sprite", **target, reviewId=key)
         fails("changed on disk", review, c, target)
         assert path.read_bytes() == original
         c.call("save_sprite", **target, file=str(alternative))
@@ -106,7 +121,7 @@ def exercise(server, root, count):
         fails("changed on disk", c.call, "save_sprite", **target, reviewId=key)
         c.call("close_sprite", **target, discardChanges=True)
         assert path.read_bytes() == alternative.read_bytes()
-        print("draft decisions, revisions, Save As and duplicate checks passed", len(prompts), "forms")
+        print("revisions, Save As, conflicts and", count, "concurrent duplicate pairs passed")
 
     unchanged = path.read_bytes()
     profile = root / "profile"
@@ -116,50 +131,42 @@ def exercise(server, root, count):
         target = open_draft(c, path)
         draw(c, target["sprite"])
         key = review(c, target)
-        fails("confirmation unavailable", c.call, "save_sprite", **target, reviewId=key)
-        key = review(c, target)
         backup = Path(state(c)["draft"])
         assert backup.exists()
         # End this MCP connection without closing the document.
-    with closing(Client(server, root, False, settings, on_form=form)) as c:
+    with closing(Client(server, root, False, settings)) as c:
         assert str(backup) in state(c)["recoveryFiles"]
-        fails("no draft", c.call, "save_sprite", **target, reviewId=key)
+        fails("expired", c.call, "save_sprite", **target, reviewId=key)
         target = open_draft(c, path)
         fails("stale reviewId", c.call, "save_sprite", **target, reviewId=key)
         c.call("close_sprite", **target, discardChanges=True)
         assert path.read_bytes() == unchanged
-        print("unsupported form and expired connection passed")
+        print("disconnect after review retained recovery and invalidated the old ID")
 
-    class Disconnect(Exception):
-        pass
 
-    def disconnect(_):
-        raise Disconnect
-
-    with closing(Client(server, root, False, settings, on_form=disconnect)) as c:
-        target = open_draft(c, path)
-        draw(c, target["sprite"])
-        backup = Path(state(c)["draft"])
-        try:
-            c.call("save_sprite", **target, reviewId=review(c, target))
-        except Disconnect:
-            pass
-        else:
-            raise AssertionError("expected pending form")
-    assert path.read_bytes() == unchanged and backup.exists()
-    print("disconnect during form retained recovery without publishing")
+def disconnected_bridge(server, root):
+    path = root / "disconnected.aseprite"
+    # Reserve the port so another editor cannot accidentally join the test.
+    with socket.socket() as guard:
+        guard.bind(("127.0.0.1", 0))
+        guard.listen()
+        with session(server, root, False, {"ASEPRITE_MCP_PORT": str(guard.getsockname()[1])}) as c:
+            original = new_file(c, path)
+            target = open_draft(c, path)
+            draw(c, target["sprite"])
+            key = review(c, target)
+            fails("Live disconnected", c.call, "save_sprite", **target, reviewId=key)
+            fails("stale reviewId", c.call, "save_sprite", **target, reviewId=key)
+            assert path.read_bytes() == original and Path(state(c)["draft"]).exists()
+            c.call("close_sprite", **target, discardChanges=True)
+            assert path.read_bytes() == original
+            print("disconnected Live blocked publication, discard retained original")
 
 
 def coexist(server, root):
     path = root / "live.aseprite"
 
-    tab_closed = False
-
-    def approve(params):
-        assert tab_closed and str(path) in params["message"]
-        return dict(action="accept", content=dict(replaceOriginal=True))
-
-    with session(server, root, True, on_form=approve) as c:
+    with session(server, root, True) as c:
         assert wait_for_editor(c)
         assert not c.call("inspect_editor", backend="live", operation=dict(kind="sprites"))
         before = new_file(c, path)
@@ -170,7 +177,9 @@ def coexist(server, root):
             try:
                 assert read(c, **target) is None
                 draw(c, target["sprite"])
-                fails("open sprite", c.call, "save_sprite", **target, reviewId=review(c, target))
+                key = review(c, target)
+                fails("open sprite", c.call, "save_sprite", **target, reviewId=key)
+                fails("stale reviewId", c.call, "save_sprite", **target, reviewId=key)
                 assert path.read_bytes() == before and read(c, **live) == "#333333ff"
                 assert read(c, **target) == "#ff2200ff"
             finally:
@@ -178,7 +187,6 @@ def coexist(server, root):
         finally:
             c.call("close_sprite", **live, discardChanges=True)
         assert not c.call("inspect_editor", backend="live", operation=dict(kind="sprites"))
-        tab_closed = True
         target = open_draft(c, path)
         try:
             draw(c, target["sprite"])
@@ -189,20 +197,19 @@ def coexist(server, root):
         print("unsaved Live tab, disk original and isolated draft verified")
 
 
-def unanswered(server, root):
-    path = root / "timeout.aseprite"
-    with session(server, root, False, on_form=lambda _: None) as c:
+def discover(server, root):
+    path = root / "discover.aseprite"
+    with session(server, root, False, discover=True) as c:
         original = new_file(c, path)
         target = open_draft(c, path)
         draw(c, target["sprite"])
         key = review(c, target)
-        start = time.monotonic()
-        fails("approval timed out", c.call, "save_sprite", **target, reviewId=key)
-        assert time.monotonic() - start >= 60
+        assert path.read_bytes() == original
+        c.call("save_sprite", **target, reviewId=key)
         fails("stale reviewId", c.call, "save_sprite", **target, reviewId=key)
-        assert path.read_bytes() == original and Path(state(c)["draft"]).exists()
-        c.call("close_sprite", **target, discardChanges=True)
-        print("unanswered form expired without replacing the original")
+        c.call("close_sprite", **target)
+        assert read(c, backend="batch", sprite=str(path)) == "#ff2200ff"
+        print("server/discover review and writeback passed")
 
 
 if __name__ == "__main__":
@@ -210,13 +217,15 @@ if __name__ == "__main__":
     parser.add_argument("--server", type=Path, default=SERVER)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--stress", action="store_true")
+    parser.add_argument("--lazy", action="store_true", help="Use initialize only through mcp-lazy")
     opts = parser.parse_args()
     if not __debug__:
         parser.error("Assertions must be enabled")
     with tempfile.TemporaryDirectory(prefix="ase-review-") as folder:
         root = Path(folder).resolve()
         exercise(opts.server.absolute(), root, 100 if opts.stress else 2)
-        if opts.stress:
-            unanswered(opts.server.absolute(), root)
+        disconnected_bridge(opts.server.absolute(), root)
+        if not opts.lazy:
+            discover(opts.server.absolute(), root)
         if opts.live:
             coexist(opts.server.absolute(), root)

@@ -130,7 +130,13 @@ struct Document {
 
 struct Review {
     revision: String,
-    ticket: Option<(String, String)>,
+    id: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftSave {
+    WriteBack,
+    SaveAs,
 }
 
 pub(crate) fn random_id() -> Result<String> {
@@ -347,49 +353,20 @@ impl Session {
             .to_owned())
     }
 
-    pub fn issue_review(&mut self, diff: &mut Value) -> Result<()> {
+    pub fn issue_review(&mut self) -> Result<String> {
         let doc = self.document.as_mut().context("no draft")?;
-        let file = doc.original()?;
-        let id = random_id()?;
-        let message = format!(
-            "Replace the entire original {:?} with the reviewed Aseprite draft? Changed frames: {}. Timing changes: {}. Canvas: {}. Tags: {}. Anchors: {}. Events: {}. Hidden layers and other metadata may also change. Only the disk version is included.",
-            file,
-            diff["changedFrames"],
-            diff["timingChanges"],
-            diff["canvasChanged"],
-            diff["tagsChanged"],
-            diff["anchorsChanged"],
-            diff["eventsChanged"]
-        );
-        doc.review.as_mut().context("no draft")?.ticket = Some((id.clone(), message));
-        diff["reviewId"] = json!(id);
-        Ok(())
-    }
-
-    pub fn take_review(&mut self, a: &Value) -> Result<String> {
-        self.refresh()?;
-        ensure!(
-            a["backend"] == "session"
-                && ["file", "copy", "overwrite"]
-                    .iter()
-                    .all(|k| a[*k].is_null()),
-            "reviewId requires backend=session without file, copy or overwrite"
-        );
-        let doc = self.document.as_mut().context("no draft")?;
-        ensure!(a["sprite"] == doc.handle, "stale session handle");
         doc.original()?;
-        let review = doc.review.as_mut().context("no draft")?;
-        ensure!(
-            review
-                .ticket
-                .as_ref()
-                .is_some_and(|(id, _)| a["reviewId"] == *id),
-            "missing or stale reviewId; review the draft again"
-        );
-        Ok(review.ticket.take().context("missing review")?.1)
+        let id = random_id()?;
+        doc.review.as_mut().context("no draft")?.id = Some(id.clone());
+        Ok(id)
     }
 
-    pub fn prepare(&mut self, name: &str, a: &mut Value, read_only: bool) -> Result<()> {
+    pub fn prepare(
+        &mut self,
+        name: &str,
+        a: &mut Value,
+        read_only: bool,
+    ) -> Result<Option<DraftSave>> {
         self.refresh()?;
         check_operation(name, a)?;
         if opening(name) {
@@ -397,45 +374,60 @@ impl Session {
                 self.document.is_none(),
                 "session already has a document; close it first"
             );
-        } else {
-            let d = self
-                .document
-                .as_mut()
-                .context("session expired or no open document")?;
-            ensure!(
-                a["sprite"] == d.handle,
-                "missing or stale session handle; pass the handle as sprite"
-            );
-            if let Some(review) = &mut d.review {
-                if !read_only || (name == "snapshot" && a["action"] == "review") {
-                    review.ticket = None;
-                }
-                ensure!(
-                    name != "close_sprite" || a["save"] != true,
-                    "draft requires review before saving"
-                );
-                if name == "save_sprite" {
-                    if a["reviewId"].is_string() {
-                        ensure!(a["_approved"] == true, "draft requires human approval");
-                        a["file"] = json!(d.original()?);
-                    } else {
-                        ensure!(
-                            a["copy"] != true
-                                && a["overwrite"] != true
-                                && a["file"]
-                                    .as_str()
-                                    .is_some_and(|p| output::native(Path::new(p))),
-                            "draft requires reviewId or a new native file without copy or overwrite"
-                        );
-                        a["_freshDraft"] = json!(true);
-                    }
-                }
-            } else {
-                ensure!(a["reviewId"].is_null(), "no draft");
-            }
-            a["sprite"] = json!(d.id);
+            return Ok(None);
         }
-        Ok(())
+
+        let doc = self
+            .document
+            .as_mut()
+            .context("session expired or no open document")?;
+        ensure!(
+            a["sprite"] == doc.handle,
+            "missing or stale session handle; pass the handle as sprite"
+        );
+        a["sprite"] = json!(doc.id);
+        if let Some(id) = a["reviewId"].as_str() {
+            ensure!(
+                name == "save_sprite"
+                    && ["file", "copy", "overwrite"]
+                        .iter()
+                        .all(|k| a[*k].is_null()),
+                "reviewId requires save_sprite without file, copy or overwrite"
+            );
+            let review = doc.review.as_mut().context("no draft")?;
+            ensure!(
+                review.id.as_deref() == Some(id),
+                "missing or stale reviewId; review the draft again"
+            );
+            // Consume before any I/O. A failed or interrupted write requires
+            // another review, and a stale retry cannot consume a newer ID.
+            review.id = None;
+            a["file"] = json!(doc.original()?);
+            return Ok(Some(DraftSave::WriteBack));
+        }
+
+        let Some(review) = &mut doc.review else {
+            return Ok(None);
+        };
+        if !read_only || (name == "snapshot" && a["action"] == "review") {
+            review.id = None;
+        }
+        ensure!(
+            name != "close_sprite" || a["save"] != true,
+            "draft requires review before saving"
+        );
+        if name == "save_sprite" {
+            ensure!(
+                a["copy"] != true
+                    && a["overwrite"] != true
+                    && a["file"]
+                        .as_str()
+                        .is_some_and(|p| output::native(Path::new(p))),
+                "draft requires reviewId or a new native file without copy or overwrite"
+            );
+            return Ok(Some(DraftSave::SaveAs));
+        }
+        Ok(None)
     }
 
     pub async fn shutdown(&mut self) -> Result<()> {
@@ -551,7 +543,9 @@ impl Session {
         a: &Value,
         read_only: bool,
         reply: &mut Value,
+        draft_revision: Option<String>,
     ) -> Result<()> {
+        let mut next_review = draft_revision.map(|revision| Review { revision, id: None });
         if opening(name) {
             let id = reply["result"]["id"]
                 .as_u64()
@@ -559,10 +553,7 @@ impl Session {
             let handle = format!("{PREFIX}{}", random_id()?);
             self.document = Some(Document {
                 id,
-                review: a["_draftRevision"].as_str().map(|revision| Review {
-                    revision: revision.to_owned(),
-                    ticket: None,
-                }),
+                review: next_review.take(),
                 draft_version: None,
                 recovery_error: None,
                 draft: self.recovery.join(format!("{handle}.aseprite")),
@@ -591,15 +582,12 @@ impl Session {
         let saved = name == "save_sprite" && a["copy"] != true;
         if saved {
             doc.file = a["file"].as_str().map(PathBuf::from);
-            if let Some(review) = &mut doc.review {
-                if a["reviewId"].is_string() {
-                    review.revision = a["_published"]
-                        .as_str()
-                        .context("missing published revision")?
-                        .to_owned();
-                } else {
-                    doc.review = None;
-                }
+            if doc.review.is_some() {
+                ensure!(
+                    a["reviewId"].is_null() || next_review.is_some(),
+                    "missing published revision"
+                );
+                doc.review = next_review;
                 reply["result"]["reviewRequired"] = json!(doc.review.is_some());
             }
         }

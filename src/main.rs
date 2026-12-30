@@ -298,7 +298,7 @@ impl ServerHandler for Server {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let (name, mut args) = self
+        let (name, args) = self
             .catalog
             .resolve(&request.name, args)
             .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
@@ -319,11 +319,6 @@ impl ServerHandler for Server {
         }
         let call = async {
             let editor = self.editor.clone().lock_owned().await;
-            if name == "save_sprite" && args["reviewId"].is_string() {
-                // Serialize against edits, but never hold a filesystem lock
-                // while waiting for human input.
-                editor.approve_review(&mut args, &ctx.peer).await?;
-            }
             if args["backend"] == "session" {
                 // Once dispatched a cancelled client must not drop the lock,
                 // staging files or pending acknowledgement under the worker.

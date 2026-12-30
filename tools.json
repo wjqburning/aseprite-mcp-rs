@@ -1684,7 +1684,7 @@
         "reviewId": {
           "type": "string",
           "pattern": "^[0-9a-f]{32}$",
-          "description": "Single-use session draft review. Omit file, copy and overwrite. Requires an explicit human confirmation via MCP form."
+          "description": "Write the reviewed session draft back to its original only after the user agrees. Pass the latest one-use reviewId from snapshot_diff review. Omit file, copy and overwrite. This call writes immediately."
         },
         "overwrite": {
           "type": "boolean",
@@ -6090,7 +6090,7 @@
               "x-handler": "properties"
             },
             {
-              "description": "Compare with a native checkpoint (file required), or review a session draft against its original (omit file) to get a one-use reviewId.",
+              "description": "Compare with a native checkpoint (file required), or review a session draft against its original (omit file). Show the user the changes before using the one-use reviewId. Hidden layers and other metadata may also change.",
               "type": "object",
               "properties": {
                 "kind": {

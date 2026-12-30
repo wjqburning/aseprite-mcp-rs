@@ -253,24 +253,21 @@ impl Editor {
             _ => anyhow::bail!("unknown backend"),
         };
         let increment = self.previews.request(mode, &a)?;
-        if mode == "session" {
-            self.session.lock().await.prepare(name, &mut a, read_only)?;
+        let draft_save = if mode == "session" {
+            self.session.lock().await.prepare(name, &mut a, read_only)?
         } else {
+            ensure!(a["reviewId"].is_null(), "reviewId requires backend=session");
+            ensure!(a["draft"] != true, "draft requires backend=session");
             ensure!(
                 !session::is_handle(&a["sprite"]),
                 "session handle requires backend=session"
             );
-        }
+            None
+        };
         self.paths(&mut a);
-        if a["draft"] == true {
-            ensure!(mode == "session", "draft requires backend=session");
-            let file = Path::new(a["file"].as_str().context("missing draft file")?);
-            ensure!(output::native(file), "draft requires .ase or .aseprite");
-            output::check_native(file)?;
-            a["_draftRevision"] =
-                json!(writes::input_revision(file).context("unknown original revision")?);
-        }
-        let result = self.dispatch(name, mode, a, read_only, increment).await;
+        let result = self
+            .dispatch(name, mode, a, read_only, increment, draft_save)
+            .await;
         if mode == "session" && session::opening(name) && result.is_err() {
             // prepare already rejected any occupied session. An error here
             // can only leave a partially initialized new document.
@@ -286,6 +283,7 @@ impl Editor {
         mut a: Value,
         read_only: bool,
         increment: Option<frames::Increment<'_>>,
+        draft_save: Option<session::DraftSave>,
     ) -> Result<Reply> {
         match name {
             "launch_aseprite" => return self.launch(&a).await,
@@ -353,6 +351,14 @@ impl Editor {
             }
             _ => {}
         }
+        let mut draft_revision = None;
+        if a["draft"] == true {
+            let file = Path::new(a["file"].as_str().context("missing draft file")?);
+            ensure!(output::native(file), "draft requires .ase or .aseprite");
+            output::check_native(file)?;
+            draft_revision =
+                Some(writes::input_revision(file).context("unknown original revision")?);
+        }
         let closing = name == "close_sprite" && a["save"] == true;
         if closing || (name == "save_sprite" && a["file"].is_null()) {
             ensure!(a["copy"] != true, "file is required when copy=true");
@@ -378,18 +384,16 @@ impl Editor {
                 writes.protect_recovery(&session.recovery, &a)?;
                 session.tabs()
             };
-            if mode == "session" && a["_freshDraft"] != true {
+            if mode == "session" && draft_save != Some(session::DraftSave::SaveAs) {
                 writes.protect_open(handler, &a, &tabs)?;
             } else {
                 writes.protect_other(&a, &tabs)?;
             }
-            if a["_approved"] == true {
-                self.check_review_bridge()?;
-            }
             if mode == "live" {
                 writes.protect_open(handler, &a, &self.open_documents().await?)?;
-            } else if self.live.connected() {
-                writes.protect_other(&a, &self.open_documents().await?)?;
+            } else {
+                self.protect_live_outputs(&mut writes, &a, draft_save)
+                    .await?;
             }
         }
         // Export changes files but must treat the source canvas as read-only.
@@ -414,11 +418,9 @@ impl Editor {
                     "missing session save confirmation token"
                 );
             }
-            if a["_approved"] == true {
-                self.check_review_bridge()?;
-            }
-            if mode != "live" && check_tabs && self.live.connected() {
-                writes.protect_other(&a, &self.open_documents().await?)?;
+            if mode != "live" && check_tabs {
+                self.protect_live_outputs(&mut writes, &a, draft_save)
+                    .await?;
             }
             writes.verify(handler, reply)
         }
@@ -439,10 +441,10 @@ impl Editor {
             // Only acknowledge the document save after publication. Never save back
             // through a staging file that may now be linked to a published file.
             let dir = tempfile::tempdir().context("Files written, cannot finalize document")?;
-            let request =
-                json!({"token":token,"dir":dir.path(),"revision":writes.published_revision()?});
-            if a["_approved"] == true {
-                a["_published"] = request["revision"].clone();
+            let revision = writes.published_revision()?;
+            let request = json!({"token":token,"dir":dir.path(),"revision":revision});
+            if draft_save == Some(session::DraftSave::WriteBack) {
+                draft_revision = Some(revision);
             }
             let mut reply = self
                 .invoke("finish_save", mode, &request, false)
@@ -468,7 +470,7 @@ impl Editor {
             self.session
                 .lock()
                 .await
-                .complete(name, &a, temporary_inputs, &mut saved)
+                .complete(name, &a, temporary_inputs, &mut saved, draft_revision)
                 .await?;
         }
         Ok(match feedback {
@@ -476,63 +478,26 @@ impl Editor {
             None => present(saved),
         })
     }
-    fn check_review_bridge(&self) -> Result<()> {
-        ensure!(
-            self.live.status()["port"] == 0 || self.live.connected(),
-            "Live disconnected. Reconnect to check open tabs or save to a new file"
-        );
+
+    // A reviewed write must check the GUI both before rendering and before
+    // publication. A disconnected configured bridge cannot prove a tab is closed.
+    async fn protect_live_outputs(
+        &self,
+        writes: &mut writes::Writes,
+        args: &Value,
+        draft_save: Option<session::DraftSave>,
+    ) -> Result<()> {
+        if self.live.connected() {
+            writes.protect_other(args, &self.open_documents().await?)?;
+        } else if draft_save == Some(session::DraftSave::WriteBack) {
+            ensure!(
+                self.live.status()["port"] == 0,
+                "Live disconnected. Reconnect to check open tabs or save to a new file"
+            );
+        }
         Ok(())
     }
 
-    pub async fn approve_review(&self, a: &mut Value, peer: &rmcp::Peer<RoleServer>) -> Result<()> {
-        let message = self.session.lock().await.take_review(a)?;
-        self.check_review_bridge()?;
-        if self.live.connected() {
-            let file = self.session.lock().await.review_file()?;
-            writes::Writes::check_new_outputs(&self.open_documents().await?, &[&file])?;
-        }
-        // Use the typed form request directly. The optional URL elicitation
-        // helpers would also pull in a URL parser and Unicode data.
-        let forms = peer
-            .peer_info()
-            .filter(|info| info.protocol_version < ProtocolVersion::V_2026_07_28)
-            .is_some_and(|info| {
-                info.capabilities
-                    .elicitation
-                    .as_ref()
-                    .is_some_and(|cap| cap.form.is_some() || cap.url.is_none())
-            });
-        ensure!(
-            forms,
-            "MCP form confirmation unavailable. Save to a new native file or discard the draft"
-        );
-        let requested_schema = ElicitationSchema::builder()
-            .required_bool("replaceOriginal")
-            .build()
-            .map_err(anyhow::Error::msg)?;
-        let prompt = ElicitRequestParams::FormElicitationParams {
-            meta: None,
-            message,
-            requested_schema,
-        };
-        let request = ServerRequest::ElicitRequest(ElicitRequest::new(prompt));
-        let response = timeout(Duration::from_secs(60), peer.send_request(request))
-            .await
-            .context("Draft approval timed out")?
-            .context("Draft approval unavailable")?;
-        let ClientResult::ElicitResult(response) = response else {
-            anyhow::bail!("Invalid draft confirmation")
-        };
-        ensure!(
-            response.action == ElicitationAction::Accept
-                && response
-                    .content
-                    .is_some_and(|v| v["replaceOriginal"] == true),
-            "Draft writeback not approved"
-        );
-        a["_approved"] = json!(true);
-        Ok(())
-    }
     pub async fn invoke(
         &self,
         name: &str,

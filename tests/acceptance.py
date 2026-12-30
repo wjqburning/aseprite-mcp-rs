@@ -64,8 +64,7 @@ def read_rpc_line(stream, pending, deadline):
 
 
 class Client:
-    def __init__(self, binary, folder, live, env=None, *, discover=False, on_form=None):
-        self.on_form = on_form
+    def __init__(self, binary, folder, live, env=None, *, discover=False):
         port = os.environ.get("ASEPRITE_TEST_PORT", "41234") if live else "0"
         settings = {**os.environ, "ASEPRITE_MCP_PORT": port, **(env or {})}
         self.batch_limit = int(settings.get("ASEPRITE_MCP_BATCH_TIMEOUT_MS", TIMEOUTS["batch_ms"])) / 1000
@@ -84,8 +83,7 @@ class Client:
                 assert "2026-07-28" in self.info["supportedVersions"]
             else:
                 self.info = self.rpc("initialize", {"protocolVersion": "2025-11-25",
-                    "capabilities": {"elicitation": {"form": {}}} if on_form else {},
-                    "clientInfo": {"name": "aseprite-check", "version": "1"}})
+                    "capabilities": {}, "clientInfo": {"name": "aseprite-check", "version": "1"}})
                 self.rpc("notifications/initialized", {}, notice=True)
             self.catalog = {t["name"]: t for t in self.rpc("tools/list", {})["tools"]}
         except BaseException:
@@ -140,12 +138,6 @@ class Client:
             reply = json.loads(line)
             if "method" in reply:
                 if "id" in reply:
-                    if reply["method"] == "elicitation/create" and self.on_form:
-                        response = self.on_form(reply["params"])
-                        if response is None:
-                            continue  # Simulate a user leaving the form unanswered.
-                        self.p.stdin.write(json.dumps(dict(jsonrpc="2.0", id=reply["id"], result=response)).encode()+b"\n")
-                        continue
                     raise RuntimeError(reply["method"])
                 continue
             assert reply["id"] == self.idx, reply["id"]
@@ -192,14 +184,14 @@ class Client:
 
 
 @contextmanager
-def session(binary, folder, live, env=None, *, discover=False, on_form=None):
+def session(binary, folder, live, env=None, *, discover=False):
     with ExitStack() as stack:
         # Concurrent batch clients can share artwork, but never editor settings.
         settings = dict(env or {}, ASEPRITE_MCP_WORKDIR=str(folder.resolve()))
         if not live:
             profile = stack.enter_context(tempfile.TemporaryDirectory(dir=folder.resolve()))
             settings.update(ASEPRITE_USER_DIR=profile, ASEPRITE_USER_FOLDER=profile)
-        c = Client(binary, folder, live, settings, discover=discover, on_form=on_form)
+        c = Client(binary, folder, live, settings, discover=discover)
         stack.callback(c.close)
         yield c
 
