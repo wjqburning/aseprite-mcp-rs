@@ -11,7 +11,7 @@
 
 Aseprite MCP RS is a local Rust [MCP](https://modelcontextprotocol.io/) server. Use Codex or Claude Code to check a sprite animation frame by frame in the background or edit an open Aseprite canvas. Preview GIFs and export sprite sheets for Unreal Paper2D.
 
-[Download](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · [Codex](docs/clients.md#codex) · [Claude Code](docs/clients.md#claude-code) · [Examples](docs/examples.md) · [Benchmarks](docs/benchmark.md)
+[Documentation](https://wjqburning.github.io/aseprite-mcp-rs/) · [Download](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · [Codex](docs/clients.md#codex) · [Claude Code](docs/clients.md#claude-code) · [Examples](docs/examples.md) · [Benchmarks](docs/benchmark.md)
 
 ![A fox running through a moonlit forest, animated and exported with Aseprite MCP](docs/assets/moonrun.gif)
 

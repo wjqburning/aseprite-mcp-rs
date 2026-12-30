@@ -11,7 +11,7 @@
 
 Aseprite MCP RS 是用 Rust 编写的本地 [MCP](https://modelcontextprotocol.io/) 服务。让 Codex 或 Claude Code 在后台逐帧检查动画，或直接编辑 Aseprite 中打开的画布。可预览 GIF，也能为 Unreal Paper2D 导出精灵图集。
 
-[下载预编译包](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · [Codex](docs/clients.zh-CN.md#codex) · [Claude Code](docs/clients.zh-CN.md#claude-code) · [示例](docs/examples.zh-CN.md) · [性能实测](docs/benchmark.zh-CN.md)
+[中文文档](https://wjqburning.github.io/aseprite-mcp-rs/zh/) · [下载预编译包](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · [Codex](docs/clients.zh-CN.md#codex) · [Claude Code](docs/clients.zh-CN.md#claude-code) · [示例](docs/examples.zh-CN.md) · [性能实测](docs/benchmark.zh-CN.md)
 
 ![用 Aseprite MCP 制作和导出的小狐狸月夜穿林动画](docs/assets/moonrun.gif)
 

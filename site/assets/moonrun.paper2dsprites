@@ -1,0 +1,584 @@
+{
+  "clips": [
+    {
+      "cells": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "direction": "forward",
+      "durationMs": 1920,
+      "name": "moonrun",
+      "repeats": 0,
+      "startMs": [
+        0,
+        80,
+        160,
+        240,
+        320,
+        400,
+        480,
+        560,
+        640,
+        720,
+        800,
+        880,
+        960,
+        1040,
+        1120,
+        1200,
+        1280,
+        1360,
+        1440,
+        1520,
+        1600,
+        1680,
+        1760,
+        1840
+      ]
+    }
+  ],
+  "frames": [
+    {
+      "anchors": {},
+      "cell": 0,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0001",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 0,
+        "y": 0
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 1,
+      "startMs": 0,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 1,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0002",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 192,
+        "y": 0
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 2,
+      "startMs": 80,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 2,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0003",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 384,
+        "y": 0
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 3,
+      "startMs": 160,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 3,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0004",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 576,
+        "y": 0
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 4,
+      "startMs": 240,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 4,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0005",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 0,
+        "y": 54
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 5,
+      "startMs": 320,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 5,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0006",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 192,
+        "y": 54
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 6,
+      "startMs": 400,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 6,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0007",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 384,
+        "y": 54
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 7,
+      "startMs": 480,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 7,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0008",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 576,
+        "y": 54
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 8,
+      "startMs": 560,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 8,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0009",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 0,
+        "y": 108
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 9,
+      "startMs": 640,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 9,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0010",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 192,
+        "y": 108
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 10,
+      "startMs": 720,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 10,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0011",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 384,
+        "y": 108
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 11,
+      "startMs": 800,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 11,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0012",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 576,
+        "y": 108
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 12,
+      "startMs": 880,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 12,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0013",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 0,
+        "y": 162
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 13,
+      "startMs": 960,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 13,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0014",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 192,
+        "y": 162
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 14,
+      "startMs": 1040,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 14,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0015",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 384,
+        "y": 162
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 15,
+      "startMs": 1120,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 15,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0016",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 576,
+        "y": 162
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 16,
+      "startMs": 1200,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 16,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0017",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 0,
+        "y": 216
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 17,
+      "startMs": 1280,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 17,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0018",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 192,
+        "y": 216
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 18,
+      "startMs": 1360,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 18,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0019",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 384,
+        "y": 216
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 19,
+      "startMs": 1440,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 19,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0020",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 576,
+        "y": 216
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 20,
+      "startMs": 1520,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 20,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0021",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 0,
+        "y": 270
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 21,
+      "startMs": 1600,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 21,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0022",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 192,
+        "y": 270
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 22,
+      "startMs": 1680,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 22,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0023",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 384,
+        "y": 270
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 23,
+      "startMs": 1760,
+      "trimmed": false
+    },
+    {
+      "anchors": {},
+      "cell": 23,
+      "durationMs": 80,
+      "events": [],
+      "filename": "moonrun_0024",
+      "frame": {
+        "h": 54,
+        "w": 192,
+        "x": 576,
+        "y": 270
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "rotated": false,
+      "sourceFrame": 24,
+      "startMs": 1840,
+      "trimmed": false
+    }
+  ],
+  "meta": {
+    "app": "aseprite-mcp-rs",
+    "columns": 4,
+    "durationMs": 1920,
+    "format": "RGBA8888",
+    "frameHeight": 54,
+    "frameWidth": 192,
+    "image": "moonrun.png",
+    "rows": 6,
+    "scale": "1",
+    "schemaVersion": 1,
+    "size": {
+      "h": 324,
+      "w": 768
+    }
+  }
+}
