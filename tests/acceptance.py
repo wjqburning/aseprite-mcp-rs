@@ -1288,6 +1288,11 @@ def unreal_checks(c, root):
     events(action="delete", name="step", frames=[1,6])
     edit("edit_frames", operation=dict(kind="add", at=1, empty=True))
     assert steps() == [4]
+    # Moving the middle of walk (3..5) to 2 would leave a gap in that clip.
+    before_move = (root / file).read_bytes()
+    fails("split tag", edit, "edit_frames", operation=dict(kind="move", **{"from":4,"to":2}))
+    assert (root / file).read_bytes() == before_move and steps() == [4]
+    edit("edit_tags_and_slices", operation=dict(kind="update_tag", tag="walk", **{"from":2}))
     edit("edit_frames", operation=dict(kind="move", **{"from":4,"to":2}))
     assert steps() == [2]
     edit("edit_frames", operation=dict(kind="add", at=3, copyFrom=2))

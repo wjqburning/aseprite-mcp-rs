@@ -94,11 +94,11 @@ Run `python3 -B tests/profiles.py` to check tool and skill selection. Use `--laz
 
 | Profile | Tools | Skills | Input tokens |
 |---|---:|---:|---:|
-| `all` | 42 | 6 | 34,547 |
-| `animation` | 22 | 3 | 18,748 |
+| `all` | 42 | 6 | 34,578 |
+| `animation` | 22 | 3 | 18,762 |
 | `base` | 13 | 2 | 6,427 |
-| `drawing` | 24 | 4 | 21,954 |
-| `drawing,animation,export` | 31 | 6 | 29,365 |
+| `drawing` | 24 | 4 | 21,971 |
+| `drawing,animation,export` | 31 | 6 | 29,396 |
 | `export` | 16 | 3 | 8,947 |
 
 These counts cover input schemas only. A client may defer loading tools or add its own prompt. The test compares four separate operations with one 4-step transaction (75% fewer edit calls), checking pixels, timings and properties. The 64-step limit is unchanged.
@@ -112,3 +112,5 @@ Four additional operations
 `edit_frames.move`, `edit_animation.repair`, `edit_metadata.properties`, `inspect_metadata.properties`
 
 The asset suite also checks byte and timestamp stability, redo playback, nested property validation, plugin data after reopening, hard-linked references and rendered colors across indexed palette changes. Unity checks source metadata, unrelated dirty assets and repeated rollback after a partial import.
+
+Stress mode repeats 100 cycles per backend. Each cycle checks unchanged properties, a PNG with a text comment, rejection of overflow before request tracking, and forward and reverse moves with overlapping tags. Tests also verify split-tag rollback, undo and redo, saved integer limits and exported clip membership.

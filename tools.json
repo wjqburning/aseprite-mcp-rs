@@ -2875,7 +2875,7 @@
               "x-handler": "set_frame_duration"
             },
             {
-              "description": "Moves a frame (with its cels) to another position.",
+              "description": "Move a frame with its cels, tags, anchors and events. A move that would split a tag into separate ranges is rejected.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -6617,7 +6617,7 @@
               "x-handler": "set_sprite_properties"
             },
             {
-              "description": "Edit properties on a sprite, layer, cel, tag, slice, tileset or tile. Use pluginKey for extension properties. Set and replace require values. Pass {} explicitly to clear on replace.",
+              "description": "Edit properties on a sprite, layer, cel, tag, slice, tileset or tile. Use pluginKey for extension properties. Set and replace require values. Pass {} explicitly to clear on replace. Use strings for IDs outside signed 64-bit range. Unchanged values preserve redo.",
               "type": "object",
               "properties": {
                 "kind": {

@@ -202,6 +202,8 @@ For Godot 4, copy the directory into a project and open each scene. Choose a cli
 
 ### Preserving assets
 
-- Read-only batches and timing repairs with no matching changes preserve redo history and leave the file untouched. A reference image must be separate from the target, including linked paths.
-- Indexed moves and mirrored copies map used colors to exact RGBA matches in the destination palette. An unsafe remap fails. Mirrored tags and cels carry plugin properties. Copying supports up to 256 namespaces and a 1 MiB native extension directory. Property writes reject nulls, empty arrays and unsigned integers above the signed 64-bit range, including nested values.
+- Reads, unchanged timings, same-frame moves and unchanged property edits preserve redo and leave files untouched when used alone or together. A batch with actual changes still saves once. A reference image must be separate from the target, including linked paths.
+- Frame moves keep tags with their original frames, along with anchors and events. Aseprite requires contiguous tags. A move that would split a tag is rejected. Adjust the range explicitly if you intend to change clip membership.
+- Indexed moves and mirrored copies map used colors to exact RGBA matches in the destination palette. An unsafe remap fails. Mirrored tags and cels carry plugin properties. Copying supports up to 256 namespaces and a 1 MiB native extension directory.
+- Property writes reject nulls, empty arrays and numbers outside signed 64-bit storage before checking request IDs, including nested values. Pass the minimum integer as an exact integer. Floating-point values of magnitude 2^63 or higher could be rounded overflow and are rejected. Use strings for larger identifiers.
 - Unity imports one extra PNG per atlas under Generated. Import settings apply to these copies. The importer leaves the original textures and their .meta files alone and avoids saving unrelated assets.

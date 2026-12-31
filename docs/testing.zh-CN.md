@@ -94,11 +94,11 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 
 | 工具集 | 工具数 | 技能数 | 输入 Token |
 |---|---:|---:|---:|
-| `all` | 42 | 6 | 34,547 |
-| `animation` | 22 | 3 | 18,748 |
+| `all` | 42 | 6 | 34,578 |
+| `animation` | 22 | 3 | 18,762 |
 | `base` | 13 | 2 | 6,427 |
-| `drawing` | 24 | 4 | 21,954 |
-| `drawing,animation,export` | 31 | 6 | 29,365 |
+| `drawing` | 24 | 4 | 21,971 |
+| `drawing,animation,export` | 31 | 6 | 29,396 |
 | `export` | 16 | 3 | 8,947 |
 
 统计仅包含输入 Schema。客户端可能按需加载工具，或加入自己的提示词。测试将四次调用合并为一次事务，编辑调用减少 75%，对比像素、时长和属性。步数上限仍为 64。
@@ -112,3 +112,5 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 `edit_frames.move`, `edit_animation.repair`, `edit_metadata.properties`, `inspect_metadata.properties`
 
 资源测试还会核对文件字节和时间戳、实际重做效果、嵌套属性校验、重新打开后的插件数据、硬链接参考图和跨调色板的渲染颜色。Unity 会核对原图元数据、其他未保存资源及多次部分导入失败后的回滚结果。
+
+压力模式在每个后端执行 100 轮，逐轮检查相同属性值、带文本注释的 PNG、越界整数在请求登记前被拒绝，以及重叠标签下的双向移帧。另验证拆分标签时的回滚、撤销与重做、整数边界保存及导出片段的帧归属。

@@ -1,6 +1,8 @@
 """Preservation checks using native files and the real editor."""
+import json
 import os
 import struct
+import zlib
 
 from acceptance import bounds, fails, op
 from asset_edges import canvas
@@ -34,7 +36,7 @@ def history(c, backend, work, rounds):
             assert not batch(read)[0]["result"]["properties"]
             assert batch(read, timing)[1]["result"]["applied"] == 0
             assert stamp(path) == disk
-        for bad in (None, [1, None], {"child":None}, [], 2**63):
+        for bad in (None, [1, None], {"child":None}, [], 2**63, -(2**63)-1, 2**64+1, 2**64+2):
             fails("-32602", batch, paint, op("edit_metadata.properties", action="replace", values={"v":bad}))
             fails("-32602", c.call, "edit_metadata", **target,
                   operation=dict(kind="properties", action="set", values={"v":bad}))
@@ -49,6 +51,136 @@ def history(c, backend, work, rounds):
         assert batch(read)[0]["result"]["properties"] == {"keep":7}
         fails("-32602", batch, op("edit_metadata.properties", action="replace", values={"keep":None}))
         assert batch(read)[0]["result"]["properties"] == {"keep":7}
+
+
+def property_checks(c, backend, work, rounds):
+    path = work/"numbers.aseprite"
+    key = backend+"-overflow"
+    value = {"limits":[-(2**63), 2**63-1], "nested":{"ok":False, "ratio":1.75}}
+    scope = dict(pluginKey="test", target="layer", layer=1)
+
+    def prop(action, **kw):
+        return op("edit_metadata.properties", action=action, **scope, **kw)
+
+    with canvas(c,backend,path,width=4,height=4) as target:
+        def batch(*steps, **kw):
+            return c.call("apply_batch", **target, operations=list(steps), **kw)["steps"]
+
+        def history_state():
+            info = c.call("inspect_sprite", **target, operation=dict(kind="info"))
+            return (info["modified"], info["undoSteps"], info["redoSteps"])
+
+        same = prop("set", values=value)
+        empty = prop("set", values={})
+        missing = prop("delete", keys=["absent"])
+        replace = prop("replace", values=value)
+        read = op("inspect_metadata.properties", action="get", **scope)
+        # An invalid request cannot reserve an ID or alter an earlier receipt.
+        disk = stamp(path)
+        for i in range(rounds):
+            n = 2**64 + i + 1
+            fails("-32602", batch, same, prop("replace", values={"ids":[n]}), requestId=key)
+        assert c.call("get_status",requestId=key)["state"] == "unknown" and stamp(path)==disk
+        first = batch(same,requestId=key)
+        assert first[0]["result"]["properties"] == value
+        assert first == batch(same,requestId=key)
+        fails("-32602", batch, prop("set",values={"x":-(2**63)-1}),requestId=key)
+        assert c.call("get_status",requestId=key)["state"] == "completed"
+        if backend!="batch":
+            c.call("save_sprite", **target)
+            batch(op("draw.pixels",layer=1,frame=1,pixels=[dict(x=0,y=0,color="#ff0000")]))
+            c.call("undo_redo", **target, action="undo")
+            assert history_state()[2] == 1
+        before = history_state(), stamp(path)
+        for step in (empty, missing, same, replace):
+            result = c.call("edit_metadata",**target,operation=dict(kind="properties",**step["args"]))
+            assert result["properties"] == value
+        for _ in range(rounds):
+            result = batch(empty, same, missing, replace, read)
+            assert all(item["result"]["properties"]==value for item in result)
+        assert before == (history_state(),stamp(path))
+        if backend!="batch":
+            c.call("undo_redo",**target,action="redo")
+            assert c.call("inspect_sprite",**target,operation=dict(
+                kind="pixels",layer=1,frame=1,rect=bounds(0,0),format="hex"))["rows"] == [["#ff0000ff"]]
+        # Evaluate sequentially even if the final operation matched the initial state.
+        result = batch(same, prop("set",values={"temp":True}), replace,
+                       prop("delete",keys=["nested"]), same)
+        assert result[1]["result"]["properties"] == dict(value,temp=True)
+        assert result[2]["result"]["properties"] == value
+        assert "nested" not in result[3]["result"]["properties"]
+        assert result[4]["result"]["properties"] == value
+        if backend!="batch":
+            c.call("save_sprite", **target)
+    assert c.call("inspect_metadata",backend="batch",sprite=str(path),
+                  operation=dict(kind="properties",action="get",**scope))["properties"] == value
+
+    # A re-encode can strip ancillary PNG chunks, even with identical pixels.
+    png = work/"comment.png"
+    data = (work/"input.png").read_bytes()
+    chunk = b"tEXtComment\0preserve this note"
+    png.write_bytes(data[:33]+struct.pack(">I",len(chunk)-4)+chunk+
+                    struct.pack(">I",zlib.crc32(chunk))+data[33:])
+    disk = stamp(png)
+    with canvas(c,backend,png) as target:
+        before = history_state()
+        for _ in range(rounds):
+            batch(empty, missing, prop("replace", values={}))
+            assert stamp(png)==disk
+        assert history_state()==before
+
+
+def move_checks(c, backend, work, rounds):
+    path = work/"timeline.aseprite"
+    with canvas(c,backend,path,width=4,height=4,frames=4) as target:
+        def batch(*steps):
+            return c.call("apply_batch",**target,operations=list(steps))
+
+        def move(src,dest):
+            return op("edit_frames.move",**{"from":src,"to":dest})
+
+        def tag(name,a,b):
+            return op("edit_tags_and_slices.add_tag",name=name,data=name,**{"from":a,"to":b})
+
+        def ranges():
+            info = c.call("inspect_sprite",**target,operation=dict(kind="info"))
+            assert all(t["data"]==t["name"] for t in info["tags"])
+            return {t["name"]:(t["from"],t["to"]) for t in info["tags"]}
+
+        batch(tag("east",1,1),tag("north",2,2),tag("both",1,2),tag("all",1,4),
+              op("edit_animation_tracks.anchors",action="set",name="foot",points=[dict(frame=1,x=1,y=2)]),
+              op("edit_animation_tracks.events",action="set",name="hit",events=[dict(frame=2)]),
+              op("edit_frames.set_duration",frame=1,durationMs=73))
+        initial = dict(east=(1,1),north=(2,2),both=(1,2),all=(1,4))
+        moved = dict(initial,east=(2,2),north=(1,1))
+        assert ranges()==initial
+        disk = stamp(path)
+        for step in [move(1,4),move(4,2)]:
+            fails("split tag",batch,move(1,2),step)
+            assert ranges()==initial and stamp(path)==disk
+        for _ in range(rounds):
+            batch(move(1,2))
+            assert ranges()==moved
+            batch(move(2,1))
+            assert ranges()==initial
+        c.call("edit_frames",**target,operation=dict(kind="move",**{"from":1,"to":2}))
+        assert ranges()==moved
+        if backend!="batch":
+            c.call("undo_redo",**target,action="undo")
+            assert ranges()==initial
+            c.call("undo_redo",**target,action="redo")
+            assert ranges()==moved
+            c.call("save_sprite",**target)
+    target = dict(backend="batch",sprite=str(path))
+    assert ranges()==moved
+    dest = work/"moved"
+    c.call("export_assets",**target,operation=dict(kind="pack",file=str(dest)))
+    sheet = json.loads((dest/"sprite_00.json").read_text())
+    assert {clip["name"]:clip["cells"] for clip in sheet["clips"]} == {
+        "east":[1],"north":[0],"both":[0,1],"all":[0,1,2,3]}
+    a,b = sheet["frames"][:2]
+    assert a["events"]==[dict(name="hit")] and b["durationMs"]==73
+    assert b["anchors"]["foot"]==dict(x=1,y=2)
 
 
 def reference_paths(c, backend, work):
@@ -176,6 +308,9 @@ def indexed(c, backend, work):
 
 def safety(c,backend,work,rounds):
     history(c,backend,work,rounds)
+    property_checks(c,backend,work,rounds)
+    move_checks(c,backend,work,rounds)
+    print(backend, rounds, "property, PNG comment, numeric ID and forward/reverse tag cycles passed")
     reference_paths(c,backend,work)
     namespaces(c,backend,work)
     indexed(c,backend,work)

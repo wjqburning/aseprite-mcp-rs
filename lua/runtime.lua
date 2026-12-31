@@ -2067,7 +2067,7 @@ end
 local function metadata_handler(name, mutates, fn)
   handler(name, mutates, function(a)
     local spr = MCP.sprite(a.sprite)
-    if not mutates(a) then return fn(spr,a) end
+    if not mutates(a) or MCP.ctx.noChange then return fn(spr,a) end
     local result
     app.transaction("MCP metadata", function() result = fn(spr,a) end)
     return result
@@ -2141,20 +2141,27 @@ end
 -- Only skip it when every possible write is already satisfied. Real edits
 -- still run in order, with stale/duplicate checks inside the transaction.
 function MCP.no_change(name,a)
-  if name~="batch_operations" and name~="repair_animation" and name~="move_frame" then return false end
+  if name~="batch_operations" and name~="repair_animation" and name~="move_frame" and name~="properties" then return false end
   local ops = name=="batch_operations" and a.operations or {{handler=name,args=a}}
-  local timing = false
+  local inspect = false
   for _,op in ipairs(ops) do
     if step_writes(op) then
-      if op.handler=="repair_animation" then timing = true
+      if op.handler=="repair_animation" or op.handler=="properties" then inspect = true
       elseif op.handler~="move_frame" or op.args.from~=op.args.to then return false end
     end
   end
-  if not timing then return true end
+  if not inspect then return true end
   local function satisfied()
     local spr = resolve_sprite(a.sprite)
-    for _,op in ipairs(ops) do
-      if op.handler=="repair_animation" then
+    for i,op in ipairs(ops) do
+      if op.handler=="properties" and step_writes(op) then
+        local ok,changed = pcall(MCP.property_change,spr,op.args)
+        if not ok then
+          if op.tool then fail("Step %d (%s): %s",i,op.tool,tostring(changed)) end
+          error(changed,0)
+        end
+        if changed then return false end
+      elseif op.handler=="repair_animation" then
         for _,fix in ipairs(op.args.changes) do
           local f = spr.frames[fix.frame]
           if not f or MCP.duration_ms(f)~=fix.durationMs then return false end
@@ -2307,22 +2314,45 @@ handler("repair_animation", true, function(a)
   return { applied = #changes }
 end)
 
-handler("move_frame", true, function(a)
-  local spr = MCP.sprite(a.sprite)
-  local from = MCP.frame(spr, a.from).frameNumber
-  local to = a.to
-  if to < 1 or to > #spr.frames then fail("'to' out of range") end
-  if from == to then return { frames = #spr.frames } end
+-- Inserting a frame can silently expand a neighbouring tag. Plan all ranges
+-- from the original timeline, including nested and overlapping tags. With
+-- the source removed, every other frame keeps its relative order.
+local function plan_move(spr,from,to)
   local function destination(n)
     if n == from then return to end
     if n > from and n <= to then return n-1 end
     if n >= to and n < from then return n+1 end
     return n
   end
-  local plan = MCP.frame_remaps(spr,destination)
+  local ranges = {}
+  for _,tag in ipairs(spr.tags) do
+    local a,b = tag.fromFrame.frameNumber,tag.toFrame.frameNumber
+    local first,last = destination(a),destination(b)
+    if a~=b and a<=from and from<=b then
+      first = math.min(to,destination(a==from and a+1 or a))
+      last = math.max(to,destination(b==from and b-1 or b))
+    end
+    if last-first~=b-a then fail("Move would split tag '%s' into separate ranges",tag.name) end
+    ranges[#ranges+1] = {tag=tag,first=first,last=last}
+  end
+  return destination,ranges,MCP.frame_remaps(spr,destination)
+end
+
+handler("move_frame", true, function(a)
+  local spr = MCP.sprite(a.sprite)
+  local from = MCP.frame(spr, a.from).frameNumber
+  local to = a.to
+  if to < 1 or to > #spr.frames then fail("'to' out of range") end
+  if from == to then return { frames = #spr.frames } end
+  local destination,ranges,plan = plan_move(spr,from,to)
   app.transaction("MCP move frame", function()
     for _,item in ipairs(plan) do item.cel.image = item.image end
     relocate_frame(spr, from, to)
+    for _,r in ipairs(ranges) do
+      if r.tag.fromFrame.frameNumber~=r.first or r.tag.toFrame.frameNumber~=r.last then
+        set_tag_range(r.tag,spr.frames[r.first],spr.frames[r.last])
+      end
+    end
     remap_tracks(spr,destination)
   end)
   return { frames = #spr.frames }
@@ -3430,6 +3460,13 @@ handler("import_sprite_sheet", false, function(a)
   return MCP.sprite_info(spr)
 end)
 
+local function same_table(left,right)
+  if type(left)~="table" or type(right)~="table" then return left==right end
+  for k,v in pairs(left) do if not same_table(v,right[k]) then return false end end
+  for k in pairs(right) do if left[k]==nil then return false end end
+  return true
+end
+
 -- Animation production tools. Plan pixel edits before changing the document.
 do
 local function editable(layer)
@@ -3893,13 +3930,6 @@ handler("compose_preview", false, function(a)
   scene:saveAs(a.out)
   return {width=a.width,height=a.height,items=#a.items}
 end)
-
-local function same_table(left,right)
-  if type(left)~="table" or type(right)~="table" then return left==right end
-  for k,v in pairs(left) do if not same_table(v,right[k]) then return false end end
-  for k in pairs(right) do if left[k]==nil then return false end end
-  return true
-end
 
 -- Reuse two bounded RGB buffers for the whole timeline. A large canvas
 -- is compared tile by tile, including the final partial row and column.
@@ -4953,29 +4983,46 @@ local function props_table(p)
   return any and t or json.object({})
 end
 
-metadata_handler("properties", function(a) return a.action ~= "get" end, function(spr,a)
+-- Compare the addressed namespace, including false values and nested maps.
+-- In a mixed transaction, inspect again after the preceding steps have run.
+function MCP.property_change(spr,a)
   local obj = property_target(spr, a)
-  local key = a.pluginKey
-  local function P() if key then return obj.properties(key) end return obj.properties end
-  local act = a.action or "get"
-  if act == "set" then
-    local p = P()
-    for k, v in pairs(a.values or fail("'values' is required")) do p[k] = v end
-  elseif act == "delete" then
-    local p = P()
-    for _, k in ipairs(a.keys or fail("'keys' is required")) do p[k] = nil end
-  elseif act == "replace" then
-    local values = a.values or fail("'values' is required")
-    if key then obj.properties(key, values) else obj.properties = values end
-  elseif act ~= "get" then
+  local p = a.pluginKey and obj.properties(a.pluginKey) or obj.properties
+  if a.action=="set" or a.action=="replace" then
+    local count = 0
+    for k,v in pairs(a.values or fail("'values' is required")) do
+      if not same_table(p[k],v) then return true,obj,p end
+      count = count+1
+    end
+    return a.action=="replace" and count~=#p,obj,p
+  elseif a.action=="delete" then
+    for _,k in ipairs(a.keys or fail("'keys' is required")) do
+      if p[k]~=nil then return true,obj,p end
+    end
+  elseif a.action~="get" then
     fail("action must be get, set, delete or replace")
   end
+  return false,obj,p
+end
+
+metadata_handler("properties", function(a) return a.action ~= "get" end, function(spr,a)
+  local changed,obj,p = MCP.property_change(spr,a)
+  local key = a.pluginKey
+  if changed then
+    if MCP.ctx.noChange then fail("Properties changed during inspection") end
+    if a.action=="set" then
+      for k,v in pairs(a.values) do if not same_table(p[k],v) then p[k]=v end end
+    elseif a.action=="delete" then
+      for _,k in ipairs(a.keys) do if p[k]~=nil then p[k]=nil end end
+    elseif key then obj.properties(key,a.values)
+    else obj.properties = a.values end
+  end
   local png = documents[spr.id] and documents[spr.id].png
-  if key and act ~= "get" and png then
+  if key and changed and png then
     png.namespaces = png.namespaces or {}
     png.namespaces[key] = true
   end
-  return { target = a.target or "sprite", pluginKey = key, properties = props_table(P()) }
+  return { target = a.target or "sprite", pluginKey = key, properties = props_table(p) }
 end)
 
 ----------------------------------------------------------------------

@@ -288,8 +288,14 @@ impl Catalog {
                     Self::validate_property(item).with_context(|| format!("property {key}"))?;
                 }
             }
-            Value::Number(n) if n.is_u64() => {
-                ensure!(n.is_i64(), "property integer exceeds signed 64-bit storage");
+            Value::Number(n) if !n.is_i64() => {
+                // JSON integers outside i64/u64 reach us as rounded doubles.
+                // Even i64::MIN - 1 rounds to the lower boundary. Only accept
+                // that boundary as an exact integer, before ledger admission.
+                ensure!(
+                    n.is_f64() && n.as_f64().is_some_and(|v| v.abs() < -(i64::MIN as f64)),
+                    "property integer exceeds signed 64-bit storage"
+                );
             }
             _ => {}
         }
@@ -597,6 +603,33 @@ async fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn property_numbers_reject_rounded_overflow_before_tracking() -> Result<()> {
+        for raw in [
+            "-9223372036854775808",
+            "9223372036854775807",
+            "0.125",
+            "-23.5",
+        ] {
+            Catalog::validate_property(&serde_json::from_str(raw)?)?;
+        }
+        for raw in [
+            "9223372036854775808",
+            "18446744073709551617",
+            "18446744073709551618",
+            "-9223372036854775809",
+            "1e24",
+            "-1e24",
+        ] {
+            let value: Value = serde_json::from_str(raw)?;
+            assert!(
+                Catalog::validate_property(&json!({"nested":[value]})).is_err(),
+                "{raw}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn dialog_deadline_reaches_the_editor() -> Result<()> {
         let catalog = Catalog::new()?;
