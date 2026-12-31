@@ -1,0 +1,201 @@
+{
+  "sourceSha256": "d582ef33938a29bfb9d6b2557271b054f4e06ede0daeb3e3da067c503690417e",
+  "results": [
+    {
+      "project": "wjqburning",
+      "version": "0.9.0",
+      "tools": [
+        "inspect_sprite",
+        "edit_frames",
+        "export_assets"
+      ],
+      "reopenedDurationsMs": [
+        160,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80
+      ],
+      "tag": [
+        "moonrun",
+        1,
+        24
+      ],
+      "matchingFrames": 24,
+      "gifDurationMs": 2000,
+      "gifSha256": "566f2aa0e6b7e462c21ca2ecb9750869d76825fae70318135c389efa1db8df63",
+      "extra": {
+        "seamPixels": 1847,
+        "groupedEndpointsMs": [
+          120,
+          120
+        ],
+        "restoredEndpointsMs": [
+          160,
+          80
+        ]
+      }
+    },
+    {
+      "project": "asugan",
+      "version": "0.1.0",
+      "tools": [
+        "get_sprite_info",
+        "set_frame_duration",
+        "export_animation"
+      ],
+      "reopenedDurationsMs": [
+        160,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80
+      ],
+      "tag": [
+        "moonrun",
+        1,
+        24
+      ],
+      "matchingFrames": 24,
+      "gifDurationMs": 2000,
+      "gifSha256": "092f25b3ffcab415d164383525ddae77b25345b64768b62f38195aea319d309f",
+      "extra": {
+        "seamPixels": 1847,
+        "groupedEndpointsMs": [
+          120,
+          120
+        ],
+        "restoredEndpointsMs": [
+          160,
+          80
+        ]
+      }
+    },
+    {
+      "project": "Dizzd",
+      "version": "0.1.0",
+      "tools": [
+        "list_frames",
+        "set_frame_duration",
+        "export_sprite"
+      ],
+      "reopenedDurationsMs": [
+        160,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80
+      ],
+      "tag": [
+        "moonrun",
+        1,
+        24
+      ],
+      "matchingFrames": 24,
+      "gifDurationMs": 2000,
+      "gifSha256": "092f25b3ffcab415d164383525ddae77b25345b64768b62f38195aea319d309f",
+      "extra": null
+    },
+    {
+      "project": "shin2344234",
+      "version": "0.1.1",
+      "tools": [
+        "get_sprite_info",
+        "set_frame_duration",
+        "export"
+      ],
+      "reopenedDurationsMs": [
+        160,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80,
+        80
+      ],
+      "tag": [
+        "moonrun",
+        1,
+        24
+      ],
+      "matchingFrames": 24,
+      "gifDurationMs": 2000,
+      "gifSha256": "092f25b3ffcab415d164383525ddae77b25345b64768b62f38195aea319d309f",
+      "extra": null
+    }
+  ]
+}

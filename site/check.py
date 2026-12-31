@@ -1,4 +1,5 @@
 """Check generated files, navigation, page metadata and the sample player."""
+from hashlib import sha256
 import json
 import re
 import struct
@@ -81,9 +82,24 @@ def check_player():
         assert frame["frame"] == dict(x=index%4*192, y=index//4*54, w=192, h=54)
 
 
+def check_comparison():
+    assets = OUT / "assets"
+    record = json.loads((assets / "moonrun-comparison.json").read_text())
+    assert record["sourceSha256"] == sha256((assets / "moonrun.aseprite").read_bytes()).hexdigest()
+    assert [row["project"] for row in record["results"]] == ["wjqburning", "asugan", "Dizzd", "shin2344234"]
+    for row in record["results"]:
+        assert row["reopenedDurationsMs"] == [160] + [80] * 23
+        assert row["tag"] == ["moonrun", 1, 24]
+        assert row["matchingFrames"] == 24 and row["gifDurationMs"] == 2000
+        if row["project"] in ("wjqburning", "asugan"):
+            assert row["extra"] == dict(seamPixels=1847, groupedEndpointsMs=[120, 120],
+                                        restoredEndpointsMs=[160, 80])
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Enable Python assertions")
     check_pages()
     check_player()
+    check_comparison()
     print("22 pages, links, alternate URLs, sitemap, structured data and 24 atlas cells verified")

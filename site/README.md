@@ -22,3 +22,37 @@ Open [the local preview](http://127.0.0.1:8000/aseprite-mcp-rs/). In each langua
 The player uses the two Moonrun files exported by the [Paper2D example](en/paper2d.md). When updating the sprite, regenerate both files together and verify timing and geometry.
 
 播放器使用 [Paper2D 示例](zh/paper2d.md)导出的两个文件。更新原稿时请同时重新导出这两个文件，并核对时长与图集布局。
+
+## Reproduce the server comparison · 复现四项目对比
+
+Run in a fresh checkout containing the comparison script. The recorded Aseprite MCP RS server came from `394cdb032cbcfa70b66cdbe81cb000a9d1629d17`. Keep this server build fixed when replaying the recorded run. The commands below use a POSIX shell, Cargo, Node.js, npm and uv. Set `ASEPRITE_PATH` to the same editor executable for every server. The test runs third-party programs directly on disposable copies, without registering MCP servers or installing GUI extensions.
+
+在包含测试脚本的新检出目录中执行。复现本次结果时，主项目服务端需使用上方固定提交构建的二进制文件。下面的命令适用于 POSIX shell，需要 Cargo、Node.js、npm 和 uv。设置 `ASEPRITE_PATH` 指向同一个编辑器可执行文件。测试直接运行第三方程序，只操作临时副本，无需注册 MCP 服务或安装图形界面扩展。
+
+```sh
+set -eu
+: "${ASEPRITE_PATH:?Set ASEPRITE_PATH to your Aseprite executable}"
+export ASEPRITE_PATH
+cargo build --release --locked
+mkdir -p target/comparison
+fetch_source() {
+    dest=target/comparison/$1
+    mkdir "$dest"
+    curl -fsSL "https://codeload.github.com/$2/tar.gz/$3" -o "$dest.tgz"
+    tar -xzf "$dest.tgz" --strip-components 1 -C "$dest"
+}
+fetch_source asugan asugan/aseprite-mcp-rust de3554d7e7aeb510146a67a075a4121cca726b6b
+fetch_source dizzd Dizzd/aseprite_mcp 21bfadb08401da3fae76df36d16a8a0737e68638
+fetch_source shin shin2344234/aseprite-mcp 496235e4d0c4359e0fc2d1c11ef89d19647f9326
+for project in asugan dizzd; do
+    (cd "target/comparison/$project" && cargo build --release --locked)
+done
+(cd target/comparison/shin && npm ci --ignore-scripts && npm run build && chmod +x dist/index.js)
+for run in 1 2 3; do
+    uv run --python 3.12 tests/compare_servers.py > "target/comparison/run-$run.json"
+done
+```
+
+Compare the three outputs with the [recorded result](assets/moonrun-comparison.json). The script checks the source, native tag range, frame timings and decoded GIF frames. GIF file hashes can vary with encoders. A null `extra` means that workflow was not tested.
+
+将三次输出与[记录样本](assets/moonrun-comparison.json)核对。脚本检查原稿、原生标签范围、帧时长及 GIF 每帧解码结果。不同编码器的 GIF 文件哈希可以不同。`extra` 为空表示未做附加测试。
