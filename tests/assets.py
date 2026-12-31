@@ -11,6 +11,7 @@ import zlib
 
 from acceptance import SERVER, ROOT, bounds, fails, op, session, wait_for_editor
 from asset_edges import edges
+from asset_safety import safety
 
 
 def reference(file):
@@ -215,10 +216,11 @@ def check(c, root, backend, rounds=1):
         if backend != "batch":
             call("close_sprite", discardChanges=True)
     edges(c,backend,work,rounds)
+    safety(c,backend,work,rounds)
     return work
 
 
-def verify_engine(folder, exe, unity=False):
+def verify_engine(folder, exe, unity=False, stress=False):
     def run(args, marker=None):
         p = subprocess.run([exe] + list(map(str, args)), timeout=600 if unity else 60,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -226,6 +228,11 @@ def verify_engine(folder, exe, unity=False):
             raise RuntimeError(p.stdout[-3000:])
         if marker:
             result = next(s for s in p.stdout.splitlines() if marker in s)
+            if marker == "ASEPRITE_PACK_OK Unity":
+                count = 5 if stress else 1
+                proof = next(s for s in p.stdout.splitlines() if "IMPORT_SAFETY_OK" in s)
+                assert proof.endswith(f"rollbacks={count}"), proof
+                print(proof)
             if marker == "PLAY_OK Unity":
                 assert result.endswith("clips=4 samples=12 wide=6147x12"), result
             elif unity:
@@ -238,11 +245,21 @@ def verify_engine(folder, exe, unity=False):
             run(["-batchmode", "-nographics", "-quit", "-createProject", project, "-logFile", "-"])
             assets = project/"Assets"
             shutil.copytree(folder/"unity", assets/"Pack")
+            shutil.copytree(folder/"unity", assets/"Broken")
+            (assets/"Broken"/"sprite_01.json").unlink()
+            count = 5 if stress else 1
+            for i in range(count):
+                bad = assets/f"Partial{i}"
+                shutil.copytree(folder/"unity", bad)
+                file = bad/"sprite_01.json"
+                sheet = json.loads(file.read_text())
+                sheet["clips"][0]["durationMs"] += 1
+                file.write_text(json.dumps(sheet))
             shutil.copytree(folder/"wide", assets/"Wide")
             (assets/"Editor").mkdir(exist_ok=True)
             shutil.copyfile(assets/"Pack/AsepritePackImporter.cs.txt", assets/"Editor/AsepritePackImporter.cs")
             shutil.copyfile(ROOT/"tests/fixtures/PackPlayback.cs", assets/"Editor/PackPlayback.cs")
-            for method,marker in [("AsepritePackImporter.Verify","ASEPRITE_PACK_OK Unity"),
+            for method,marker in [("PackPlayback.Import","ASEPRITE_PACK_OK Unity"),
                                   ("PackPlayback.Verify","PLAY_OK Unity")]:
                 run(["-batchmode", "-nographics", "-quit", "-projectPath", project,
                      "-executeMethod", method, "-logFile", "-"], marker)
@@ -274,4 +291,4 @@ if __name__ == "__main__":
                 if opts.godot:
                     verify_engine(work, opts.godot)
                 if opts.unity:
-                    verify_engine(work, opts.unity, True)
+                    verify_engine(work, opts.unity, True, opts.stress)

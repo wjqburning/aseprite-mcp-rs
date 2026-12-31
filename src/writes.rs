@@ -246,7 +246,7 @@ fn aliases(left: &Path, right: &Path) -> Result<bool> {
     }
 }
 
-fn distinct(left: &Path, right: &Path) -> Result<()> {
+pub(crate) fn distinct(left: &Path, right: &Path) -> Result<()> {
     ensure!(
         !aliases(left, right)?,
         "Output paths must be distinct: {} and {}",
@@ -480,7 +480,6 @@ impl Writes {
             let target = w.target(path)?;
             if name == "draw_reference" {
                 let reference = Path::new(a["file"].as_str().context("missing reference image")?);
-                distinct(reference, &target.path)?;
                 w.source = Some(resolved(reference));
             }
             // Resolve the same parent for the editor, directory lock and publisher.

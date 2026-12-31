@@ -36,17 +36,33 @@ public static class AsepritePackImporter
         string root = path.Substring(0, path.LastIndexOf('/'));
         string output = root + "/Generated";
         Check(!Directory.Exists(output) && !File.Exists(output) && !File.Exists(output + ".meta"), "Generated already exists");
-        Check(!string.IsNullOrEmpty(AssetDatabase.CreateFolder(root, "Generated")), "Cannot create output folder");
+        var sheets = new Sheet[pack.assets.Length];
+        for (int i=0; i<pack.assets.Length; i++)
+        {
+            var entry = pack.assets[i];
+            string id = "sprite_" + i.ToString("D2");
+            Check(entry.id == id && entry.image == id+".png" && entry.descriptor == id+".json", "Unexpected path");
+            Check(File.Exists(root+"/"+entry.image), "Missing atlas " + entry.image);
+            var sheet = JsonUtility.FromJson<Sheet>(File.ReadAllText(root+"/"+entry.descriptor));
+            Check(sheet?.frames?.Length > 0 && sheet.clips?.Length > 0, "Empty sheet " + entry.descriptor);
+            sheets[i] = sheet;
+        }
+        string folder = AssetDatabase.CreateFolder(root, "Generated");
+        Check(!string.IsNullOrEmpty(folder), "Cannot create output folder");
         try
         {
+            Check(AssetDatabase.GUIDToAssetPath(folder) == output, "Generated already exists");
             int samples = 0;
             for (int i=0; i<pack.assets.Length; i++)
             {
                 var entry = pack.assets[i];
-                string id = "sprite_" + i.ToString("D2");
-                Check(entry.id == id && entry.image == id+".png" && entry.descriptor == id+".json", "Unexpected path");
-                var sheet = JsonUtility.FromJson<Sheet>(File.ReadAllText(root+"/"+entry.descriptor));
-                string image = root+"/"+entry.image;
+                string id = entry.id;
+                var sheet = sheets[i];
+                // Never reconfigure the source importer. Only this new folder
+                // owns the texture settings, including on partial failure.
+                string image = output+"/"+entry.image;
+                File.Copy(root+"/"+entry.image, image);
+                AssetDatabase.ImportAsset(image, ImportAssetOptions.ForceSynchronousImport);
                 var importer = (TextureImporter)AssetImporter.GetAtPath(image);
                 Check(importer != null, $"Cannot import atlas {image} as a texture");
                 importer.GetSourceTextureWidthAndHeight(out int width, out int height);
@@ -80,12 +96,13 @@ public static class AsepritePackImporter
                 for (int j=0; j<sheet.clips.Length; j++)
                     samples += BuildClip(output+"/"+id+"_"+j+".anim", sheet.clips[j], sprites, sheet.frames);
             }
-            AssetDatabase.SaveAssets();
             Debug.Log($"ASEPRITE_PACK_OK Unity {Application.unityVersion} assets={pack.assets.Length} samples={samples}");
         }
         catch
         {
-            if (!AssetDatabase.DeleteAsset(output)) Debug.LogError("Failed to remove partial import " + output);
+            string owned = AssetDatabase.GUIDToAssetPath(folder);
+            if (string.IsNullOrEmpty(owned) || !AssetDatabase.DeleteAsset(owned))
+                Debug.LogError("Failed to remove partial import " + folder);
             throw;
         }
     }

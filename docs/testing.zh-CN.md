@@ -110,3 +110,5 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 新增 4 个操作
 
 `edit_frames.move`, `edit_animation.repair`, `edit_metadata.properties`, `inspect_metadata.properties`
+
+资源测试还会核对文件字节和时间戳、实际重做效果、嵌套属性校验、重新打开后的插件数据、硬链接参考图和跨调色板的渲染颜色。Unity 会核对原图元数据、其他未保存资源及多次部分导入失败后的回滚结果。

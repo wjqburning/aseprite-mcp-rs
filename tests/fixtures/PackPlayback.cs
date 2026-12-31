@@ -3,7 +3,52 @@ using UnityEngine.Playables;
 using UnityEngine.Animations;
 using UnityEditor;
 using System;
+using System.IO;
 public static class PackPlayback {
+    public static void Import() {
+        // This project is disposable. An unrelated dirty asset must stay dirty.
+        var unrelated = new AnimationClip();
+        const string path = "Assets/Unrelated.anim";
+        AssetDatabase.CreateAsset(unrelated,path);
+        AssetDatabase.SaveAssetIfDirty(unrelated);
+        var before = File.ReadAllText(path);
+        unrelated.frameRate = 123;
+        EditorUtility.SetDirty(unrelated);
+        void CheckUnrelated() {
+            if (File.ReadAllText(path)!=before || !EditorUtility.IsDirty(unrelated))
+                throw new Exception("Unrelated changes were saved or lost");
+        }
+        void CheckPack(string folder, string expectedError) {
+            string root="Assets/"+folder+"/";
+            string png=root+"sprite_00.png";
+            var meta=File.ReadAllText(png+".meta");
+            byte[] bytes=File.ReadAllBytes(png);
+            Selection.activeObject=AssetDatabase.LoadAssetAtPath<TextAsset>(root+"manifest.json");
+            try {
+                AsepritePackImporter.Selected();
+                if (expectedError!=null) throw new Exception("Unexpected import success");
+            } catch (Exception ex) when (expectedError!=null && ex.Message.Contains(expectedError)) {
+                if (Directory.Exists(root+"Generated") || File.Exists(root+"Generated.meta"))
+                    throw new Exception("Partial output was not rolled back");
+            }
+            if (meta!=File.ReadAllText(png+".meta") ||
+                !System.Linq.Enumerable.SequenceEqual(bytes,File.ReadAllBytes(png)))
+                throw new Exception("Source texture changed in "+folder);
+            CheckUnrelated();
+        }
+        CheckPack("Broken","sprite_01.json");
+        int i=0;
+        while (Directory.Exists("Assets/Partial"+i)) {
+            CheckPack("Partial"+i,"Invalid clip duration");
+            i++;
+        }
+        CheckPack("Pack",null);
+        var sprite=AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Pack/Generated/sprite_00_0.asset");
+        if (!sprite || AssetDatabase.GetAssetPath(sprite.texture)!="Assets/Pack/Generated/sprite_00.png")
+            throw new Exception("Import did not isolate the texture");
+        Debug.Log($"IMPORT_SAFETY_OK rollbacks={i}");
+    }
+
     public static void Verify() {
         // A second editor process must be able to play the persisted clips.
         int count=0;

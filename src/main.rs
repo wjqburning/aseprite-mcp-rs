@@ -2,6 +2,7 @@ mod animation;
 mod bridge;
 mod editor;
 mod frames;
+mod metadata;
 mod output;
 mod reference;
 mod requests;
@@ -270,6 +271,31 @@ impl Catalog {
         query(name, args)
     }
 
+    fn validate_property(value: &Value) -> Result<()> {
+        match value {
+            Value::Null => {
+                anyhow::bail!("null is not a storable property. Use delete to remove keys")
+            }
+            Value::Array(items) => {
+                ensure!(
+                    !items.is_empty(),
+                    "empty property arrays lose their type in Aseprite"
+                );
+                items.iter().try_for_each(Self::validate_property)?;
+            }
+            Value::Object(map) => {
+                for (key, item) in map {
+                    Self::validate_property(item).with_context(|| format!("property {key}"))?;
+                }
+            }
+            Value::Number(n) if n.is_u64() => {
+                ensure!(n.is_i64(), "property integer exceeds signed 64-bit storage");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn resolve(&self, name: &str, mut args: Value) -> Result<(String, Value)> {
         let tool = self
             .tools
@@ -300,6 +326,14 @@ impl Catalog {
                 anyhow::bail!("expected operation object")
             };
             fields.remove("kind");
+            if let Some(props) = fields.get("properties") {
+                Self::validate_property(props)?;
+            }
+            if handler == "properties"
+                && let Some(values) = fields.get("values")
+            {
+                Self::validate_property(values)?;
+            }
             root.extend(fields);
             return Ok((handler, args));
         }

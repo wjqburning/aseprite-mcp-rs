@@ -110,3 +110,5 @@ Original 27 batch operations
 Four additional operations
 
 `edit_frames.move`, `edit_animation.repair`, `edit_metadata.properties`, `inspect_metadata.properties`
+
+The asset suite also checks byte and timestamp stability, redo playback, nested property validation, plugin data after reopening, hard-linked references and rendered colors across indexed palette changes. Unity checks source metadata, unrelated dirty assets and repeated rollback after a partial import.

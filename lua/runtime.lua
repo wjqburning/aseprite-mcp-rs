@@ -49,7 +49,7 @@ local function encode(v, out, depth)
     if v ~= v or v == math.huge or v == -math.huge then out[#out + 1] = "null"
     elseif math.type(v) == "integer" or (v == math.floor(v) and math.abs(v) < 2^53) then
       out[#out + 1] = string.format("%d", math.floor(v))
-    else out[#out + 1] = string.format("%.14g", v) end
+    else out[#out + 1] = string.format("%.17g", v) end
   elseif t == "string" then out[#out + 1] = encode_string(v)
   elseif t == "table" then
     if is_array(v) then
@@ -896,6 +896,13 @@ function MCP.site_token(site)
 end
 
 function MCP.guard(a)
+  if a._inputRevision then
+    local input = MCP.ctx.inputs[a.sprite]
+    if not input or input.revision~=a._inputRevision then fail("Source changed before edit") end
+    for _,s in ipairs(app.sprites) do
+      if norm_path(s.filename)==norm_path(a.sprite) then fail("Target opened during edit. Inspect again") end
+    end
+  end
   if not a.expectedRevision then return end
   if MCP.mode ~= "live" or type(a.sprite) ~= "number" or
       MCP.revision(a.sprite) ~= a.expectedRevision then
@@ -904,6 +911,10 @@ function MCP.guard(a)
   if a.expectedContext and MCP.site_token() ~= a.expectedContext then
     fail("Live context conflict. Inspect the active site again")
   end
+end
+
+function MCP.duration_ms(frame)
+  return math.floor(frame.duration * 1000 + 0.5)
 end
 
 function MCP.sprite_info(s, opts)
@@ -925,7 +936,7 @@ function MCP.sprite_info(s, opts)
   info.redoSteps = s.undoHistory and s.undoHistory.redoSteps or nil
   if not s.selection.isEmpty then info.selection = rect_out(s.selection.bounds) end
   local fr = {}
-  for i, f in ipairs(s.frames) do fr[i] = math.floor(f.duration * 1000 + 0.5) end
+  for i, f in ipairs(s.frames) do fr[i] = MCP.duration_ms(f) end
   info.frameDurationsMs = fr
   local layers = {}
   for i, e in ipairs(walk_layers(s, {})) do layers[i] = MCP.layer_info(e.layer, i, e.path) end
@@ -1401,12 +1412,16 @@ function MCP.dispatch(reqText)
   local ok2, result = xpcall(function()
     MCP.guard(args)
     validate_metadata(req.tool,args)
+    if mutates and MCP.no_change(req.tool,args) then
+      mutates = false
+      MCP.ctx.noChange = true
+    end
     drop_floating()
     -- Applying a floating paste may itself change the target.
     MCP.guard(args)
     local function run() return h.fn(args) end
     local r = MCP.quietly(function()
-      if req.readOnly and persistent() then return with_inputs(run) end
+      if (req.readOnly or MCP.ctx.noChange) and persistent() then return with_inputs(run) end
       return run()
     end)
     drop_floating()
@@ -1418,6 +1433,7 @@ function MCP.dispatch(reqText)
   end)
   if not ok2 then discard_created(MCP.ctx.created) end
   local resp = { ok = ok2 }
+  if MCP.ctx.noChange then resp.noChange = true end
   if ok2 then resp.result = result else resp.error = result; resp.traceback = req.debug and tb or nil end
   if #MCP.ctx.output > 0 then resp.output = MCP.ctx.output end
 
@@ -2109,25 +2125,61 @@ metadata_handler("animation_events", edits_track, marker_handler(eventTrack))
 
 -- The server validates the operation allowlist and all individual schemas
 -- before dispatch. Run the handlers directly so only the outer dispatch saves.
+local function step_writes(op)
+  local mutates = MCP.handlers[op.handler].mutates
+  return mutates == true or (type(mutates) == "function" and mutates(op.args))
+end
+
 local function batch_mutates(a)
   for _,op in ipairs(a.operations) do
-    local mutates = MCP.handlers[op.handler].mutates
-    if mutates == true or (type(mutates) == "function" and mutates(op.args)) then return true end
+    if step_writes(op) then return true end
   end
   return false
+end
+
+-- An empty Aseprite transaction still dirties the document and loses redo.
+-- Only skip it when every possible write is already satisfied. Real edits
+-- still run in order, with stale/duplicate checks inside the transaction.
+function MCP.no_change(name,a)
+  if name~="batch_operations" and name~="repair_animation" and name~="move_frame" then return false end
+  local ops = name=="batch_operations" and a.operations or {{handler=name,args=a}}
+  local timing = false
+  for _,op in ipairs(ops) do
+    if step_writes(op) then
+      if op.handler=="repair_animation" then timing = true
+      elseif op.handler~="move_frame" or op.args.from~=op.args.to then return false end
+    end
+  end
+  if not timing then return true end
+  local function satisfied()
+    local spr = resolve_sprite(a.sprite)
+    for _,op in ipairs(ops) do
+      if op.handler=="repair_animation" then
+        for _,fix in ipairs(op.args.changes) do
+          local f = spr.frames[fix.frame]
+          if not f or MCP.duration_ms(f)~=fix.durationMs then return false end
+        end
+      end
+    end
+    return true
+  end
+  if persistent() then return with_inputs(satisfied) end
+  return satisfied()
 end
 
 handler("batch_operations", batch_mutates, function(a)
   local spr = MCP.sprite(a.sprite)
   local steps = json.array({})
-  app.transaction("MCP batch operations", function()
+  local function run()
     for i, op in ipairs(a.operations) do
       op.args.sprite = spr.id
       local ok, result = pcall(MCP.handlers[op.handler].fn, op.args)
       if not ok then fail("Step %d (%s): %s", i, op.tool, tostring(result)) end
       steps[i] = {tool=op.tool, result=result}
     end
-  end)
+  end
+  if MCP.ctx.noChange or not batch_mutates(a) then run()
+  else app.transaction("MCP batch operations", run) end
   return {steps=steps}
 end)
 
@@ -2224,7 +2276,7 @@ handler("set_frame_duration", true, function(a)
     for _, n in ipairs(list) do spr.frames[n].duration = a.durationMs / 1000 end
   end)
   local fr = {}
-  for i, f in ipairs(spr.frames) do fr[i] = math.floor(f.duration * 1000 + 0.5) end
+  for i, f in ipairs(spr.frames) do fr[i] = MCP.duration_ms(f) end
   return { frameDurationsMs = json.array(fr) }
 end)
 
@@ -2238,20 +2290,19 @@ handler("repair_animation", true, function(a)
     if seen[n] then fail("Duplicate repair frame %d", n) end
     seen[n] = true
     if n > #spr.frames then fail("Missing repair frame %d", n) end
-    local ms = math.floor(spr.frames[n].duration * 1000 + 0.5)
+    local ms = MCP.duration_ms(spr.frames[n])
     if ms ~= fix.durationMs then
       if ms ~= fix.expectedMs then fail("Stale repair frame %d", n) end
       changes[#changes+1] = fix
     end
   end
   if #changes > 0 then
+    if MCP.ctx.noChange then fail("Animation changed during timing check") end
     app.transaction("MCP repair animation timing", function()
       for _, fix in ipairs(changes) do
         spr.frames[fix.frame].duration = fix.durationMs / 1000
       end
     end)
-  elseif MCP.ctx.args == a then
-    MCP.ctx.touched[spr] = nil
   end
   return { applied = #changes }
 end)
@@ -2262,14 +2313,17 @@ handler("move_frame", true, function(a)
   local to = a.to
   if to < 1 or to > #spr.frames then fail("'to' out of range") end
   if from == to then return { frames = #spr.frames } end
+  local function destination(n)
+    if n == from then return to end
+    if n > from and n <= to then return n-1 end
+    if n >= to and n < from then return n+1 end
+    return n
+  end
+  local plan = MCP.frame_remaps(spr,destination)
   app.transaction("MCP move frame", function()
+    for _,item in ipairs(plan) do item.cel.image = item.image end
     relocate_frame(spr, from, to)
-    remap_tracks(spr, function(n)
-      if n == from then return to end
-      if n > from and n <= to then return n-1 end
-      if n >= to and n < from then return n+1 end
-      return n
-    end)
+    remap_tracks(spr,destination)
   end)
   return { frames = #spr.frames }
 end)
@@ -3405,15 +3459,69 @@ local function pixel_value(spr, value)
   return spr.colorMode == ColorMode.GRAY and c.grayPixel or c.rgbaPixel
 end
 
+local function palette_at(spr, frame)
+  local palettes = spr.palettes
+  local lo,hi = 1,#palettes
+  while lo < hi do
+    local mid = (lo+hi+1)//2
+    if palettes[mid].frameNumber <= frame then lo=mid else hi=mid-1 end
+  end
+  return palettes[lo]
+end
+
+-- Palette keys stay at timeline positions. Preserve each used RGBA color,
+-- without expanding a shared palette or treating the mask as visible ink.
+local function remapped(cel, dest)
+  local layer,src = cel.layer,cel.frameNumber
+  local spr = layer.sprite
+  if src==dest or spr.colorMode~=ColorMode.INDEXED or #spr.palettes==1 then return end
+  local before,after = palette_at(spr,src),palette_at(spr,dest)
+  if before.frameNumber==after.frameNumber then return end
+  if layer.isTilemap or layer.isReference then fail("Cannot remap this layer across palettes") end
+  local mask,lookup,map = transparent_index(spr,layer.isBackground),{},{}
+  for i=0,math.min(256,#after)-1 do
+    if i~=mask then lookup[after:getColor(i).rgbaPixel]=i end
+  end
+  local img = cel.image:clone()
+  local changed = false
+  for it in img:pixels() do
+    local p = it()
+    if p~=mask then
+      if not map[p] then
+        if p>=#before then fail("Invalid palette index at frame %d",src) end
+        local rgba = before:getColor(p).rgbaPixel
+        map[p] = p<#after and after:getColor(p).rgbaPixel==rgba and p or lookup[rgba]
+        if not map[p] then fail("No exact palette match moving frame %d to %d",src,dest) end
+      end
+      if map[p]~=p then it(map[p]); changed=true end
+    end
+  end
+  if changed then return img end
+end
+
+function MCP.frame_remaps(spr,destination)
+  local plan,total = {},0
+  if spr.colorMode==ColorMode.INDEXED and #spr.palettes>1 then
+    for _,c in ipairs(spr.cels) do
+      local n = destination(c.frameNumber)
+      if n~=c.frameNumber and palette_at(spr,n).frameNumber~=palette_at(spr,c.frameNumber).frameNumber then
+        total = total+c.image.width*c.image.height
+        check_size(total)
+        local img = remapped(c,n)
+        if img then
+          writable_frame(c.layer,c.frame)
+          plan[#plan+1] = {cel=c,image=img}
+        end
+      end
+    end
+  end
+  return plan
+end
+
 local function visible(spr, background, frame)
   if spr.colorMode == ColorMode.INDEXED then
     local mask = transparent_index(spr,background)
-    local palettes = spr.palettes
-    local palette = palettes[1]
-    for i = 2, #palettes do
-      if palettes[i].frameNumber > frame then break end
-      palette = palettes[i]
-    end
+    local palette = palette_at(spr,frame)
     local alpha = {}
     local size = #palette
     return function(px)
@@ -3480,6 +3588,14 @@ handler("palette_remap", true, function(a)
   return {changedPixels=count, changedCels=#plan}
 end)
 
+local function copy_properties(src,dst)
+  dst.properties("",src.properties)
+  for _,key in ipairs(MCP.ctx.args._pluginKeys or {}) do
+    local values = src.properties(key)
+    if #values>0 then dst.properties(key,values) end
+  end
+end
+
 handler("mirror_animation", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local list, selected = scope(spr, a)
@@ -3503,7 +3619,7 @@ handler("mirror_animation", true, function(a)
         local b = c.bounds
         total = total + b.width*b.height
         check_size(total)
-        local img = c.image:clone()
+        local img = remapped(c,target[n]) or c.image:clone()
         img:flip(vertical and FlipType.VERTICAL or FlipType.HORIZONTAL)
         local pos = vertical and native_position(b.x, spr.height-b.y-b.height) or native_position(spr.width-b.x-b.width, b.y)
         plan[#plan+1] = {cel=c, image=img, pos=pos, dest=target[n]}
@@ -3534,7 +3650,7 @@ handler("mirror_animation", true, function(a)
       local copy = spr:newTag(last+1, last+#list)
       copy.name, copy.aniDir, copy.repeats = a.newTag, tag.aniDir, tag.repeats
       copy.color, copy.data = tag.color, tag.data
-      for k,v in pairs(tag.properties) do copy.properties[k] = v end
+      copy_properties(tag,copy)
     end
     for _, v in ipairs(plan) do
       local c = v.cel
@@ -3542,7 +3658,7 @@ handler("mirror_animation", true, function(a)
         local copy = spr:newCel(c.layer, v.dest, v.image, v.pos)
         copy.opacity, copy.zIndex = c.opacity, c.zIndex
         copy.color, copy.data = c.color, c.data
-        for k,v in pairs(c.properties) do copy.properties[k] = v end
+        copy_properties(c,copy)
       else
         c.image, c.position = v.image, v.pos
       end
@@ -3939,6 +4055,19 @@ local function snapshot_metadata(s)
   return out
 end
 
+-- The Lua API can fetch a named property map, but cannot list namespace
+-- names. A private native copy also describes unsaved plugin properties.
+handler("asset_target",false,function(a)
+  local src = resolve_sprite(a.sprite)
+  if a.file then
+    native_document(src)
+    if src:saveCopyAs(a.file)==false then fail("Could not inspect sprite metadata") end
+  end
+  local doc = documents[src.id]
+  return {id=src.id,filename=src.filename,source=doc and doc.source,
+          temporary=MCP.ctx.query and #MCP.ctx.query.opened>0,revision=MCP.revision(src.id)}
+end)
+
 handler("snapshot", false, function(a)
   if a.action=="create" then
     local src = MCP.sprite(a.sprite)
@@ -4088,7 +4217,7 @@ function MCP.inspect_frames(spr, a)
   for i, n in ipairs(list) do
     local pos = Point((i-1) % cols * spr.width, (i-1) // cols * spr.height)
     sheet:drawImage(MCP.render(spr, n), pos, 255, BlendMode.SRC)
-    duration[i] = math.floor(spr.frames[n].duration * 1000 + 0.5)
+    duration[i] = MCP.duration_ms(spr.frames[n])
     markers[i] = track[n] or json.null
     outside[i] = clipped[n] or false
   end

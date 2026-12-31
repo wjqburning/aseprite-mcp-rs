@@ -443,6 +443,7 @@ impl Editor {
             }
         }
         let feedback = frames::Feedback::prepare(&mut a, increment)?;
+        self.prepare_asset_edit(handler, mode, &mut a).await?;
         let mut reply = self.invoke(handler, mode, &a, read_only).await?;
         if mode == "session" && name == "open_sprite" {
             source = serde_json::from_value(reply["openedSource"].take())?;
@@ -568,10 +569,12 @@ impl Editor {
                 .await?;
         }
         if mode == "session" {
+            let unchanged =
+                saved.as_object_mut().and_then(|r| r.remove("noChange")) == Some(json!(true));
             self.session
                 .lock()
                 .await
-                .complete(name, &a, read_only, &mut saved, source)
+                .complete(name, &a, read_only || unchanged, &mut saved, source)
                 .await?;
         }
         Ok(match feedback {
