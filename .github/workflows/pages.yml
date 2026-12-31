@@ -14,6 +14,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    outputs:
+      index_hash: ${{ steps.digests.outputs.index_hash }}
+      full_hash: ${{ steps.digests.outputs.full_hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,7 +27,14 @@ jobs:
           target/pages-env/bin/python -m pip install --require-hashes -r site/requirements.txt
           target/pages-env/bin/python site/build.py
           target/pages-env/bin/python site/check.py
+          target/pages-env/bin/python site/test_indexes.py
           node --check site/assets/site.js
+      - name: Record expected document hashes
+        id: digests
+        working-directory: target/pages/aseprite-mcp-rs
+        run: |
+          echo "index_hash=$(sha256sum llms.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "full_hash=$(sha256sum llms-full.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.ref == 'refs/heads/main'
         with:
@@ -45,3 +55,20 @@ jobs:
       - name: Publish documentation
         id: publish
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Verify both public indexes against this build
+        env:
+          SITE: ${{ steps.publish.outputs.page_url }}
+          INDEX_HASH: ${{ needs.build.outputs.index_hash }}
+          FULL_HASH: ${{ needs.build.outputs.full_hash }}
+        run: |
+          printf '%s  llms.txt\n%s  llms-full.txt\n' "$INDEX_HASH" "$FULL_HASH" > expected
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsSL --max-time 15 "${SITE%/}/llms.txt?ref=$GITHUB_SHA-$attempt" -o llms.txt &&
+               curl -fsSL --max-time 15 "${SITE%/}/llms-full.txt?ref=$GITHUB_SHA-$attempt" -o llms-full.txt &&
+               sha256sum --check expected; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Published text indexes did not match the deployed build"
+          exit 1

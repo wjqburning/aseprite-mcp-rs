@@ -4,10 +4,10 @@ import json
 import re
 import struct
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree
 
-from build import BASE, ORIGIN, OUT, TOPICS, url
+from build import BASE, LANGUAGES, ORIGIN, OUT, TOPICS, article, indexes, markdown, url
 
 
 class Links(HTMLParser):
@@ -34,12 +34,48 @@ class Links(HTMLParser):
                 self.urls.append(a[attr])
 
 
+def check_url(link, locations):
+    dest = urlsplit(link)
+    assert dest.scheme == "https" and dest.hostname and not any(c.isspace() for c in link), link
+    if dest.hostname != urlsplit(ORIGIN).hostname:
+        return
+    assert dest.netloc == urlsplit(ORIGIN).netloc and dest.path.startswith(BASE), link
+    relative = unquote(dest.path.removeprefix(BASE))
+    assert ".." not in relative.split("/") and not relative.startswith("/"), link
+    if dest.path.endswith("/"):
+        assert ORIGIN + dest.path in locations, link
+        if dest.fragment:
+            page = Links()
+            page.feed((OUT / relative / "index.html").read_text())
+            assert unquote(dest.fragment) in page.ids, link
+    else:
+        assert (OUT / relative).is_file(), link
+
+
+def check_indexes(locations):
+    guides = {lang: {key: article(lang, key) for key, *_ in TOPICS} for lang in LANGUAGES}
+    for name, expected in indexes(guides).items():
+        source = (OUT / name).read_text(encoding="utf-8")
+        assert source == expected, f"Stale or incomplete {name}"
+        page = Links()
+        page.feed(markdown(source))
+        assert page.headings == 1
+        for link in page.urls:
+            check_url(link, locations)
+        assert set(locations).issubset(page.urls), name
+        if name == "llms.txt":
+            assert page.urls == [ORIGIN + BASE + "llms-full.txt", *locations]
+        else:
+            headings = re.findall(r"^### \[.+?\]\((https://[^)]+)\)$", source, re.M)
+            assert headings == [ORIGIN + url(lang, key) for lang in LANGUAGES for key, *_ in TOPICS]
+
+
 def check_pages():
     slugs = ["", *(key for key, *_ in TOPICS)]
     locations = [node.text for node in ElementTree.parse(OUT / "sitemap.xml").findall(".//{*}loc")]
     assert len(locations) == len(set(locations)) == 22
     titles, descriptions = set(), set()
-    for lang in ["en", "zh"]:
+    for lang in LANGUAGES:
         for slug in slugs:
             path = url(lang, slug)
             canonical = ORIGIN + path
@@ -53,23 +89,15 @@ def check_pages():
                 "x-default": ORIGIN + url("en",slug)
             }
             assert all(url(lang, key) in links.urls for key in slugs), path
+            assert all(BASE + name in links.urls for name in ("llms.txt", "llms-full.txt")), path
             schema = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>',source)[1])
             assert schema["url"] == canonical
             titles.add(schema["name"])
             descriptions.add(schema["description"])
             for link in links.urls:
-                dest = urlsplit(urljoin(canonical, link))
-                assert dest.scheme == "https", link
-                if dest.hostname != urlsplit(ORIGIN).hostname:
-                    continue
-                assert dest.path.startswith(BASE)
-                if dest.path.endswith("/"):
-                    assert ORIGIN + dest.path in locations, (path, link)
-                else:
-                    assert (OUT / dest.path.removeprefix(BASE)).is_file(), link
-                if dest.path == path and dest.fragment:
-                    assert dest.fragment in links.ids
+                check_url(urljoin(canonical, link), locations)
     assert len(titles) == len(descriptions) == len(locations)
+    check_indexes(locations)
 
 
 def check_player():
@@ -102,4 +130,4 @@ if __name__ == "__main__":
     check_pages()
     check_player()
     check_comparison()
-    print("22 pages, links, alternate URLs, sitemap, structured data and 24 atlas cells verified")
+    print("22 pages, both text indexes, links, alternate URLs, sitemap, structured data and 24 atlas cells verified")

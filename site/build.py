@@ -4,14 +4,21 @@ import shutil
 from html import escape
 from pathlib import Path
 from string import Template
+from urllib.parse import urljoin
 
 import mistune
+from mistune.renderers.markdown import MarkdownRenderer
 
 SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
 BASE = "/aseprite-mcp-rs/"
 ORIGIN = "https://wjqburning.github.io"
 REPO = "https://github.com/wjqburning/aseprite-mcp-rs"
+LANGUAGES = {"en": "English", "zh": "简体中文"}
+HOME = {
+    "en": ("Pixel art for AI agents", "Connect Codex or Claude Code to Aseprite. Edit sprites in the background or on a live canvas, check animation loops and export to Unreal Paper2D."),
+    "zh": ("用 AI 智能体编辑像素画", "让 Codex 或 Claude Code 在后台或打开的 Aseprite 画布上编辑像素画，检查动画循环并导出到 Unreal Paper2D。"),
+}
 OUT = ROOT / "target/pages" / BASE.strip("/")
 TOPICS = [
     ("headless", "Headless editing", "无头编辑"),
@@ -46,7 +53,47 @@ def article(lang, slug):
     else:
         heading, lead, body = (SITE / lang / f"{slug}.md").read_text().split("\n\n", 2)
         title = heading.removeprefix("# ")
-    return title, lead, markdown(body)
+    return title, lead, body
+
+
+class GuideMarkdown(MarkdownRenderer):
+    """Keep examples intact when moving a guide under its language section."""
+    def __init__(self, canonical):
+        super().__init__()
+        self.canonical = canonical
+
+    def link(self, token, state):
+        attrs = token["attrs"]
+        absolute = urljoin(self.canonical, attrs["url"])
+        return super().link(dict(token, attrs=dict(attrs, url=absolute), label=None), state)
+
+    def heading(self, token, state):
+        attrs = token["attrs"]
+        return super().heading(dict(token, attrs=dict(attrs, level=min(6, attrs["level"]+2))), state)
+
+
+def indexes(guides):
+    intro = "# Aseprite MCP RS\n\n> " + " ".join(HOME[lang][1] for lang in LANGUAGES)
+    brief = [intro, f"[Full text · 完整文档]({ORIGIN}{BASE}llms-full.txt)"]
+    full = [intro]
+    seen = {}
+    for lang, label in LANGUAGES.items():
+        section = f"## {label}\n\n"
+        home = f"[{HOME[lang][0]}]({ORIGIN}{url(lang)})"
+        entries = ["- " + home]
+        full.append(section + home)
+        for slug, (title, lead, body) in guides[lang].items():
+            canonical = ORIGIN + url(lang, slug)
+            content = " ".join(body.split())
+            if not content or content in seen:
+                raise ValueError(f"Empty or duplicate guide at {canonical}, previous {seen.get(content)}")
+            seen[content] = canonical
+            link = f"[{title}]({canonical})"
+            entries.append(f"- {link} — {lead}")
+            render_text = mistune.create_markdown(renderer=GuideMarkdown(canonical))
+            full.append(f"### {link}\n\n{lead}\n\n{render_text(body).strip()}")
+        brief.append(section + "\n".join(entries))
+    return {"llms.txt": "\n\n".join(brief) + "\n", "llms-full.txt": "\n\n".join(full) + "\n"}
 
 
 def viewer(zh):
@@ -89,12 +136,10 @@ def render(lang, pages, slug=""):
         main = f"""<div class="reading">
         <aside><details><summary>{guides}</summary><nav>{nav}</nav></details></aside>
         <article><div class="overline">{guides} / {n+1:02}</div>
-        <h1>{escape(title)}</h1><p class="lead">{escape(desc)}</p>{demo}{body}
+        <h1>{escape(title)}</h1><p class="lead">{escape(desc)}</p>{demo}{markdown(body)}
         <a class="next" href="{next_link}">{tr('Next','下一篇')} · {escape(next_title)} →</a></article></div>"""
     else:
-        title = tr("Pixel art for AI agents", "用 AI 智能体编辑像素画")
-        desc = tr("Connect Codex or Claude Code to Aseprite. Edit sprites in the background or on a live canvas, check animation loops and export to Unreal Paper2D.",
-                  "让 Codex 或 Claude Code 在后台或打开的 Aseprite 画布上编辑像素画，检查动画循环并导出到 Unreal Paper2D。")
+        title, desc = HOME[lang]
         main = f"""<section class="hero">
         <div><div class="overline">{tr('Aseprite MCP RS · Field guide','Aseprite MCP RS · 使用指南')}</div>
         <h1>{tr('Pixel art for<br><em>AI agents.</em>', '用 AI 智能体<br><em>编辑像素画</em>')}</h1>
@@ -127,9 +172,13 @@ if __name__ == "__main__":
     for name in ("moonrun.aseprite", "moonrun.gif", "moonrun-benchmark.jsonl"):
         shutil.copyfile(ROOT / "docs/assets" / name, OUT / "assets" / name)
     urls = []
-    for lang in ("en", "zh"):
+    guides = {}
+    for lang in LANGUAGES:
         pages = {slug: article(lang, slug) for slug, *_ in TOPICS}
+        guides[lang] = pages
         urls.extend(render(lang, pages, key) for key in ["", *pages])
+    for name, text in indexes(guides).items():
+        (OUT / name).write_text(text, encoding="utf-8")
     (OUT / "sitemap.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
         + "\n".join(urls) + "\n</urlset>\n")
