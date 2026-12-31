@@ -193,14 +193,14 @@ class Client:
 
 
 @contextmanager
-def session(binary, folder, live, env=None, *, discover=False):
+def session(binary, folder, live, env=None, *, discover=False, client_type=Client):
     with ExitStack() as stack:
         # Concurrent batch clients can share artwork, but never editor settings.
         settings = dict(env or {}, ASEPRITE_MCP_WORKDIR=str(folder.resolve()))
         if not live:
             profile = stack.enter_context(tempfile.TemporaryDirectory(dir=folder.resolve()))
             settings.update(ASEPRITE_USER_DIR=profile, ASEPRITE_USER_FOLDER=profile)
-        c = Client(binary, folder, live, settings, discover=discover)
+        c = client_type(binary, folder, live, settings, discover=discover)
         stack.callback(c.close)
         yield c
 

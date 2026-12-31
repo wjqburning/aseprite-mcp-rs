@@ -38,9 +38,9 @@ def article(lang, slug):
         name = "benchmark.zh-CN.md" if lang == "zh" else "benchmark.md"
         _, _, body = (ROOT / "docs" / name).read_text().split("\n\n", 2)
         title, lead = (
-            ("Batch 与 Session 性能实测", "在同一台 Mac 上交替运行六轮，比较两种模式逐帧预览同一份动画的耗时和输出。")
+            ("Batch、Session 与 Live 性能实测", "用同一份 24 帧动画比较启动耗时、内存、逐步和批量编辑、GIF 导出与工具调用的 Token 数。")
             if lang == "zh" else
-            ("Batch vs. Session benchmark", "Six runs on one Mac compare the time and output of rendering the same animation frame by frame.")
+            ("Batch, Session and Live benchmarks", "Compare startup, memory, individual and grouped edits, GIF export and tool token counts on the same 24-frame animation.")
         )
         body = body.replace("(assets/", f"({BASE}assets/").replace("(guide.", f"({REPO}/blob/main/docs/guide.")
     else:
@@ -124,7 +124,7 @@ if __name__ == "__main__":
     if OUT.exists():
         shutil.rmtree(OUT)
     shutil.copytree(SITE / "assets", OUT / "assets")
-    for name in ("moonrun.aseprite", "moonrun.gif"):
+    for name in ("moonrun.aseprite", "moonrun.gif", "moonrun-benchmark.jsonl"):
         shutil.copyfile(ROOT / "docs/assets" / name, OUT / "assets" / name)
     urls = []
     for lang in ("en", "zh"):
