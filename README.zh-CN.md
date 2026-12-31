@@ -6,6 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/wjqburning/aseprite-mcp-rs)](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-b7410e)](Cargo.toml)
 [![MIT](https://img.shields.io/badge/license-MIT-318354)](LICENSE)
+[![Aseprite MCP RS 的 Glama 评分](https://glama.ai/mcp/servers/wjqburning/aseprite-mcp-rs/badges/score.svg)](https://glama.ai/mcp/servers/wjqburning/aseprite-mcp-rs)
 
 **面向 AI Agent 的无头与实时像素画编辑工具**
 
