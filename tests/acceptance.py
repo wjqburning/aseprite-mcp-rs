@@ -1963,15 +1963,25 @@ def reconnect_checks(binary, folder, baseline=()):
         assert c.call("inspect_editor", backend="live", operation=dict(kind="sprites")) == list(baseline)
         client_conflict_checks(binary, folder, c)
         sid = c.call("create_sprite", backend="live", operation=dict(kind="blank", width=12, height=12, layerName="QA-retain"))["id"]
-        c.call("draw", backend="live", sprite=sid, operation=dict(kind="pixels", pixels=[dict(x=3, y=3, color="#ffcc12")]))
+        c.call("draw", backend="live", sprite=sid, requestId="before-disconnect",
+               operation=dict(kind="pixels", pixels=[dict(x=3, y=3, color="#ffcc12")]))
+        assert c.call("get_status", requestId="before-disconnect")["state"] == "completed"
         saved_id = c.call("create_sprite", backend="live", operation=dict(kind="blank",
                           width=4, height=4, file=str(persisted)))["id"]
+        target = dict(backend="live", sprite=sid)
+        revision = c.call("inspect_sprite", **target, operation=dict(kind="info"))["revision"]
     for attempt in range(3):
         with session(binary, folder, True) as c:
             assert wait_for_editor(c), "editor did not reconnect"
             docs = c.call("inspect_editor", backend="live", operation=dict(kind="sprites"))
             assert sorted(test_documents(docs, baseline)) == sorted([sid, saved_id])
             assert not next(s for s in docs if s["id"] == sid)["hasFile"]
+            assert c.call("get_status", requestId="before-disconnect")["state"] == "unknown"
+            current = c.call("inspect_sprite", **target, operation=dict(kind="info"))
+            assert current["revision"] != revision
+            fails("revision conflict", c.call, "draw", **target, expectedRevision=revision,
+                  operation=dict(kind="pixels", pixels=[dict(x=3, y=3, color="#000000")]))
+            revision = current["revision"]
             pixel = c.call("inspect_sprite", backend="live", sprite=sid, operation=dict(kind="pixels", format="hex", rect=bounds(3, 3)))["rows"][0][0]
             assert pixel == "#ffcc12ff"
             if attempt == 0:
@@ -2029,6 +2039,8 @@ def main():
             assert Path(profile).samefile(install.parent.parent)
             for file in ["package.json", "plugin.lua"]:
                 assert (install / file).read_bytes() == (ROOT / "extension" / file).read_bytes()
+            from workflows import check as check_workflows
+            check_workflows(c, root, "batch")
             batch_checks(c, root)
             integrity_checks(c, root, binary)
             batch_export_checks(c, root)
@@ -2077,8 +2089,8 @@ def main():
                 if "operation" not in schema["properties"]:
                     routes[t["name"]] = schema.get("x-handler", t["name"])
             handlers = {routes[key] for key in operations}
-            assert len(handlers) == 89 and handlers == set(routes.values()), sorted(set(routes.values()) - handlers)
-            print("Verified 89 distinct operations and two safe rejection paths")
+            assert len(handlers) == 92 and handlers == set(routes.values()), sorted(set(routes.values()) - handlers)
+            print("Verified 92 distinct operations and two safe rejection paths")
         print("Verified", len(passed), "distinct tools:", ", ".join(sorted(passed)))
 
 

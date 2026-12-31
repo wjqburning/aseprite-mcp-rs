@@ -4,8 +4,10 @@ mod editor;
 mod frames;
 mod output;
 mod reference;
+mod requests;
 mod session;
 mod skills;
+mod style;
 #[cfg(windows)]
 mod windows;
 mod writes;
@@ -19,6 +21,9 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
 type Reply = CallToolResult;
+fn failure(e: anyhow::Error) -> Reply {
+    Reply::error(vec![ContentBlock::text(format!("{e:#}"))])
+}
 fn text(v: Value) -> Reply {
     let s = match v {
         Value::String(s) => s,
@@ -77,6 +82,26 @@ impl Catalog {
             ensure!(names.insert(t.name.clone()), "duplicate tool {}", t.name);
             // Keep dispatch metadata local. Only the public names belong in tools/list.
             let schema = std::sync::Arc::make_mut(&mut t.input_schema);
+            let fields = &mut schema["properties"];
+            if t.name == "get_status"
+                || t.annotations.as_ref().and_then(|h| h.read_only_hint) == Some(false)
+            {
+                let help = if t.name == "get_status" {
+                    "Look up one request instead of editor status. Unknown requires checking the target."
+                } else {
+                    "Unique write ID. Identical retries on this server are suppressed for 10 minutes. Query with get_status."
+                };
+                fields["requestId"] = json!({"type":"string","pattern":"^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,95}$","description":help});
+            }
+            if fields.get("feedback").is_some()
+                || matches!(
+                    t.name.as_ref(),
+                    "undo_redo" | "save_sprite" | "close_sprite"
+                )
+            {
+                fields["expectedRevision"] = json!({"type":"string","minLength":1,"maxLength":160,"description":"Live only. Pass revision from inspect_sprite.info and a numeric sprite ID to reject stale edits."});
+                fields["expectedContext"] = json!({"type":"string","minLength":1,"maxLength":256,"description":"With expectedRevision, also check the active sprite, layer and frame from contextRevision."});
+            }
             // Clients receive self-contained schemas, even when offline.
             if let Some(field) = schema["properties"].get_mut("feedback") {
                 ensure!(
@@ -98,6 +123,13 @@ impl Catalog {
                         .context("expected variant")?
                         .remove("x-handler")
                         .context("missing operation handler")?;
+                    if handler == "save_style" {
+                        ensure!(
+                            arm["properties"]["profile"]["$ref"] == "data/style.json",
+                            "unexpected style schema"
+                        );
+                        arm["properties"]["profile"] = style::schema();
+                    }
                     if session_capable
                         && let Some(hint) =
                             session::operation_hint(handler.as_str().context("invalid handler")?)
@@ -254,6 +286,7 @@ struct Server {
     catalog: Catalog,
     skills: skills::Skills,
     editor: Arc<Mutex<Editor>>,
+    requests: Arc<Mutex<requests::Ledger>>,
 }
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
@@ -307,7 +340,7 @@ impl ServerHandler for Server {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let (name, args) = self
+        let (name, mut args) = self
             .catalog
             .resolve(&request.name, args)
             .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
@@ -326,6 +359,35 @@ impl ServerHandler for Server {
                 None,
             ));
         }
+        if let Some(Value::String(id)) = args.as_object_mut().unwrap().remove("requestId") {
+            if name == "status" {
+                return Ok(text(self.requests.lock().await.query(&id)).into());
+            }
+            let history = self.requests.clone();
+            let mut ledger = history.lock().await;
+            match ledger.begin(&id, &name, &args) {
+                Ok(Some(reply)) => return Ok(reply.into()),
+                Err(e) => return Ok(failure(e).into()),
+                Ok(None) => {}
+            }
+            drop(ledger);
+            let editor = self.editor.clone();
+            // Keep the receipt and the edit together if the client stops waiting.
+            let task = tokio::spawn(async move {
+                let response = editor
+                    .lock()
+                    .await
+                    .call(&name, args, read_only)
+                    .await
+                    .unwrap_or_else(failure);
+                history.lock().await.finish(&id, &response);
+                response
+            });
+            return Ok(task
+                .await
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+                .into());
+        }
         let call = async {
             let editor = self.editor.clone().lock_owned().await;
             if args["backend"] == "session" {
@@ -341,9 +403,7 @@ impl ServerHandler for Server {
             _ = ctx.ct.cancelled() => Err(anyhow::anyhow!("request cancelled")),
             r = call => r,
         };
-        Ok(result
-            .unwrap_or_else(|e| Reply::error(vec![ContentBlock::text(format!("{e:#}"))]))
-            .into())
+        Ok(result.unwrap_or_else(failure).into())
     }
 }
 fn main() -> Result<()> {
@@ -359,9 +419,12 @@ fn main() -> Result<()> {
 async fn run() -> Result<()> {
     let editor = Arc::new(Mutex::new(Editor::new().await?));
     let idle = editor.clone();
+    let requests = Arc::new(Mutex::new(requests::Ledger::default()));
+    let history = requests.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
+            history.lock().await.expire();
             if let Ok(e) = idle.try_lock() {
                 e.previews.expire();
                 if let Err(err) = e.session.lock().await.idle().await {
@@ -374,6 +437,7 @@ async fn run() -> Result<()> {
         catalog: Catalog::new()?,
         skills: skills::Skills::new()?,
         editor: editor.clone(),
+        requests: requests.clone(),
     };
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

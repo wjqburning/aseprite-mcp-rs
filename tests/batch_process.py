@@ -128,6 +128,12 @@ class BatchProcess(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), b"external")
 
     def test_cancel_during_session_save(self):
+        self.cancel_save({})
+
+    def test_tracked_save_is_queryable_and_never_replayed_during_cancel(self):
+        self.cancel_save(dict(requestId="save-1"))
+
+    def cancel_save(self, tracking):
         (self.folder / "scenario").write_text("session_cancel")
         with self.server() as c:
             h = c.call("open_sprite", backend="session", file="input.aseprite")["handle"]
@@ -135,11 +141,17 @@ class BatchProcess(unittest.TestCase):
                 req = dict(jsonrpc="2.0", id=request_id, method="tools/call",
                            params=dict(name=tool, arguments=dict(backend="session", sprite=h, **args)))
                 c.p.stdin.write(json.dumps(req).encode() + b"\n")
-            send(501, "save_sprite", file="saved.png")
+            send(501, "save_sprite", file="saved.png", **tracking)
             deadline = time.monotonic() + 5
             while not (self.folder / "dispatched").exists():
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(.01)
+            if tracking:
+                # The fake editor is waiting to publish. Neither query nor retry
+                # should wait for the editor lock or dispatch another save.
+                self.assertEqual(c.call("get_status", **tracking)["state"], "running")
+                with self.assertRaisesRegex(RuntimeError, "already registered.*running"):
+                    c.call("save_sprite", backend="session", sprite=h, file="saved.png", **tracking)
             c.rpc("notifications/cancelled", {"requestId":501, "reason":"test"}, notice=True)
             send(502, "inspect_sprite", operation={"kind":"info"})
             (self.folder / "resume").touch()
@@ -149,6 +161,9 @@ class BatchProcess(unittest.TestCase):
                     self.assertIn("result", reply)
                     self.assertFalse(reply["result"].get("isError"), reply)
                     break
+            if tracking:
+                self.assertEqual(c.call("get_status", **tracking)["state"], "completed")
+                c.call("save_sprite", backend="session", sprite=h, file="saved.png", **tracking)
             self.assertEqual((self.folder / "saved.png").read_bytes(), b"replacement")
             self.assertEqual((self.folder / "session-log").read_text().splitlines(),
                              ["ping","open_sprite","save_sprite","finish_save","get_sprite_info"])
@@ -172,10 +187,14 @@ class BatchProcess(unittest.TestCase):
         with self.server() as c:
             start = time.monotonic()
             with self.assertRaisesRegex(RuntimeError, "exit after script completion"):
-                self.call(c, "hang", "create_sprite", **args)
+                self.call(c, "hang", "create_sprite", requestId="lost", **args)
             elapsed = time.monotonic() - start
             self.assertGreaterEqual(elapsed, self.grace)
             self.assertLess(elapsed, self.grace + 3)
+            self.assertEqual(c.call("get_status", requestId="lost")["state"], "unknown")
+            with self.assertRaisesRegex(RuntimeError, "exit after script completion"):
+                c.call("create_sprite", requestId="lost", **args)
+            self.assertEqual(len((self.folder / "children").read_text().splitlines()), 1)
             self.assertEqual(target.read_bytes(), b"original")
             with self.assertRaisesRegex(RuntimeError, "exit failure"):
                 self.call(c, "failed", "create_sprite", **args)

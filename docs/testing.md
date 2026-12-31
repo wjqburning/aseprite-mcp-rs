@@ -83,3 +83,5 @@ After a release build, run `python3 tests/batch_process.py` to simulate stalled 
 ## Draft and preview checks
 
 After a release build run `python3 -B tests/incremental.py --stress --live` and `python3 -B tests/review.py --stress --live` sequentially with an empty dedicated editor. Omit --live for headless checks. The former reconstructs each response against a fresh full PNG. The latter uses disposable files and clients without forms to test both initialize and server/discover, paired concurrent saves using one review ID, stale IDs, disconnection, discard, Save As, conflicts and unsaved Live work. For an mcp-lazy launcher pass `--server PATH --lazy` to review.py to exercise its initialize route.
+
+Run `python3 -B tests/workflows.py --live --stress` with an empty dedicated editor for 100 edit, replay, status and style cycles per backend. Omit `--live` for Batch and Session.

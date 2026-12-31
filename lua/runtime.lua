@@ -867,9 +867,46 @@ function MCP.sprite_summary(s)
   }
 end
 
+-- Tie tokens to one bridge connection. Site restoration after a query must
+-- not invalidate a guard just because the query temporarily selected a tab.
+MCP.revisions = {}
+function MCP.revision(id)
+  return "@LIVE_EPOCH@:" .. id .. ":" .. (MCP.revisions[id] or 0)
+end
+
+function MCP.site_token(site)
+  local s, layer, frame
+  if site then
+    s, layer, frame = site.active, site.layer, site.frame
+  else
+    s, layer, frame = app.sprite, app.layer, app.frame
+  end
+  local parts = { "@LIVE_EPOCH@", s and s.id or 0, frame and frame.frameNumber or 0 }
+  while layer and layer ~= s do
+    parts[#parts+1] = layer.stackIndex
+    layer = layer.parent
+  end
+  return table.concat(parts, ":")
+end
+
+function MCP.guard(a)
+  if not a.expectedRevision then return end
+  if MCP.mode ~= "live" or type(a.sprite) ~= "number" or
+      MCP.revision(a.sprite) ~= a.expectedRevision then
+    fail("Live revision conflict. Inspect the sprite again")
+  end
+  if a.expectedContext and MCP.site_token() ~= a.expectedContext then
+    fail("Live context conflict. Inspect the active site again")
+  end
+end
+
 function MCP.sprite_info(s, opts)
   opts = opts or {}
   local info = MCP.sprite_summary(s)
+  if MCP.mode == "live" then
+    info.revision = MCP.revision(s.id)
+    info.contextRevision = MCP.site_token(MCP.ctx.query)
+  end
   info.bounds = nil
   info.transparentColor = s.transparentColor
   info.pixelRatio = size_out(s.pixelRatio)
@@ -1342,8 +1379,11 @@ function MCP.dispatch(reqText)
     if mutates and app.isUIAvailable then pcall(function() app.command.Apply() end) end
   end
   local ok2, result = xpcall(function()
+    MCP.guard(args)
     validate_metadata(req.tool,args)
     drop_floating()
+    -- Applying a floating paste may itself change the target.
+    MCP.guard(args)
     local function run() return h.fn(args) end
     local r = MCP.quietly(function()
       if req.readOnly and persistent() then return with_inputs(run) end
@@ -2166,6 +2206,34 @@ handler("set_frame_duration", true, function(a)
   local fr = {}
   for i, f in ipairs(spr.frames) do fr[i] = math.floor(f.duration * 1000 + 0.5) end
   return { frameDurationsMs = json.array(fr) }
+end)
+
+-- Only duration corrections are deterministic. Keep empty frames and
+-- repeated poses intact: both may be intentional timing choices.
+handler("repair_animation", true, function(a)
+  local spr = MCP.sprite(a.sprite)
+  local seen, changes = {}, {}
+  for _, fix in ipairs(a.changes) do
+    local n = fix.frame
+    if seen[n] then fail("Duplicate repair frame %d", n) end
+    seen[n] = true
+    if n > #spr.frames then fail("Missing repair frame %d", n) end
+    local ms = math.floor(spr.frames[n].duration * 1000 + 0.5)
+    if ms ~= fix.durationMs then
+      if ms ~= fix.expectedMs then fail("Stale repair frame %d", n) end
+      changes[#changes+1] = fix
+    end
+  end
+  if #changes > 0 then
+    app.transaction("MCP repair animation timing", function()
+      for _, fix in ipairs(changes) do
+        spr.frames[fix.frame].duration = fix.durationMs / 1000
+      end
+    end)
+  else
+    MCP.ctx.touched[spr] = nil
+  end
+  return { applied = #changes }
 end)
 
 handler("move_frame", true, function(a)
@@ -3963,7 +4031,7 @@ function MCP.inspect_frames(spr, a)
     outside[i] = clipped[n] or false
   end
   sheet:saveAs(a.out)
-  return {width=spr.width, height=spr.height, columns=cols, frames=json.array(list),
+  return {filename=spr.filename, width=spr.width, height=spr.height, columns=cols, frames=json.array(list),
           durationsMs=duration, markers=markers, outside=outside, tracks=tracks}
 end
 
@@ -4755,7 +4823,9 @@ function MCP.start_events()
   local watched = listeners.watched
   local function watch(spr)
     if not spr or watched[spr.id] then return end
-    watched[spr.id] = spr.events:on("change", function(ev)
+    local id = spr.id
+    watched[id] = spr.events:on("change", function(ev)
+      MCP.revisions[id] = (MCP.revisions[id] or 0) + 1
       if pending_save and pending_save.id == spr.id then pending_save = nil end
       log_event("sprite_change", { sprite = spr.isValid and spr.filename or nil, fromUndo = ev and ev.fromUndo or nil })
     end)

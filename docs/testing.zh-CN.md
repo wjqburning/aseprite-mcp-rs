@@ -83,3 +83,5 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 ## 草稿与预览验收
 
 构建 release 二进制后，用专用空编辑器依次执行 `python3 -B tests/incremental.py --stress --live` 和 `python3 -B tests/review.py --stress --live`。纯无头测试可省略 --live。前者将每次重建的图像与全新完整 PNG 对比。后者使用临时原生文件和不支持表单的客户端，检查 initialize 和 server/discover 两种入口、同一审阅编号并发写回、旧编号失效、断连、放弃、另存、冲突及 Live 未保存内容隔离。通过 mcp-lazy 验收时，给 review.py 传入 `--server 路径 --lazy` 测试其 initialize 入口。
+
+使用专用空白编辑器运行 `python3 -B tests/workflows.py --live --stress`，每种后端执行 100 轮编辑、重放、状态查询和风格校验。省略 `--live` 仅测 Batch 和 Session。

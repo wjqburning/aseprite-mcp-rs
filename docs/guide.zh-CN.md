@@ -178,3 +178,10 @@ Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tok
 若 `get_status.session.saveConflict` 为真，先检查 `conflictFiles`。当前连接会继续保护原稿和另存目标，包括改名后的文件和硬链接。请保留恢复副本，另存到全新原生文件或明确放弃。重新审阅无法解除这种冲突。
 
 增量预览需要指定非空图层，预览合成图时省略 `layer`。能拼接 PNG 的客户端可在 `preview` 中指定 sprite、单帧、`kind:"png"` 和 `operation.delta:"start"`，也可在编辑时使用含预览的 `feedback.delta:"start"`。保存解码图像，下次传回 `delta.id`，编辑响应中该字段位于 `feedback.preview` 下。full 替换整图，patch 要先核对 base，再按从零开始的显示像素 bounds 覆盖全部 RGBA 字节，包括透明像素。unchanged 仅返回文本。每次都更新编号。丢包时单独请求 start 预览，切勿重放编辑。每条连接保留一张基图，60 秒过期。目标或显示参数变化时重新返回完整图。默认仍发完整图。见[测量方法](benchmark.zh-CN.md)。
+
+## 编辑保护与复用检查
+
+- Live 中先用 `inspect_sprite` 的 `info` 操作读取数字文档 ID 和 `revision`。调用支持反馈的编辑、撤销重做、保存或关闭时，将两者分别传给 `sprite` 与 `expectedRevision`。操作依赖当前标签页、图层或帧时，还可将 `contextRevision` 传给 `expectedContext`。发生冲突或桥接重连后重新读取。检查依赖编辑器变化事件和当前操作位置，不涵盖任意 Lua 和命令。
+- 为每次写入指定唯一的顶层 `requestId`，丢失应答后用同一 ID 调用 `get_status`。取消等待后操作仍可能完成。相同请求可回放已缓存的结果，参数不同时拒绝执行。记录只在当前 MCP 进程中保留，完成后 10 分钟过期，最多 1,024 条、共 16 MiB，单次结果最多缓存 256 KiB。容量不足时拒绝新的带编号写入。状态未知、重启或记录过期后，先核对文件或画布，再决定是否重试。
+- 用 `export_assets` 保存规范，传 `operation={"kind":"style","file":"hero.json","profile":{"width":32,"height":32,"padding":1,"hardAlpha":true,"maxColors":16,"palette":["#20263A","#73C26B"]}}`。只允许写新文件。对不同素材调用 `analyze_frames` 并传 `operation={"kind":"style","file":"hero.json"}`。逐帧检查合成画面中的可见 RGB 颜色，最多列出 16 个违规色样。
+- 用 `analyze_frames` 预览修复，传 `operation={"kind":"validate","planRepairs":true,"minDurationMs":20,"maxDurationMs":1000}`。从 `repairPlan` 选取要修改的项，作为 `edit_animation` 的 `kind=repair` 操作的 `changes` 数组。每项包含 frame、expectedMs 和 durationMs。原时长已变化时整批拒绝，已修正的帧跳过。空帧和重复帧只报告。

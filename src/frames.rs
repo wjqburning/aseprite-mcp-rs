@@ -11,6 +11,7 @@ pub struct Point {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sequence {
+    filename: String,
     pub width: u32,
     pub height: u32,
     pub columns: u32,
@@ -411,6 +412,9 @@ fn preview_image(src: &RgbaImage, a: &Value, meta: &mut Value) -> RgbaImage {
 impl Editor {
     pub async fn inspect(&self, name: &str, mode: &str, a: &Value) -> Result<Reply> {
         let d = tempfile::tempdir()?;
+        let rules = (name == "check_style")
+            .then(|| style::Rules::read(a))
+            .transpose()?;
         let out = d.path().join("frames.png");
         let mut req = json!({"out":out,"checkBounds":name=="validate_animation"});
         for k in ["sprite", "frame", "frames", "tag", "anchor"] {
@@ -442,6 +446,11 @@ impl Editor {
                 let metrics = (name == "analyze_sprite").then(|| measure(&images[0]));
                 analyze(&images[0], s.frames[0], metrics.as_ref(), a).map(text)
             }
+            "check_style" => Ok(text(rules.context("missing style rules")?.check(
+                &s.filename,
+                &s.frames,
+                &images,
+            ))),
             "compare_frames" => compare(&s, &images, scale),
             "validate_animation" => {
                 let metrics: Vec<_> = images.iter().map(measure).collect();
@@ -460,9 +469,16 @@ impl Editor {
 }
 
 #[derive(Default)]
-struct Bounds(Option<(u32, u32, u32, u32)>);
+pub(crate) struct Bounds(Option<(u32, u32, u32, u32)>);
 impl Bounds {
-    fn include(&mut self, x: u32, y: u32) {
+    pub fn margin(&self, image: &RgbaImage) -> Option<u32> {
+        self.0.map(|(l, t, r, b)| {
+            l.min(t)
+                .min(image.width() - r - 1)
+                .min(image.height() - b - 1)
+        })
+    }
+    pub fn include(&mut self, x: u32, y: u32) {
         let (l, t, r, b) = self.0.unwrap_or((x, y, x, y));
         self.0 = Some((l.min(x), t.min(y), r.max(x), b.max(y)));
     }
@@ -481,14 +497,15 @@ struct Metrics {
     center: Option<Point>,
     bounds: Bounds,
 }
+pub(crate) fn visible_pixels(im: &RgbaImage) -> impl Iterator<Item = (u32, u32, &Rgba<u8>)> {
+    im.enumerate_pixels().filter(|(_, _, p)| p[3] != 0)
+}
+
 fn measure(im: &RgbaImage) -> Metrics {
     let mut m = Metrics::default();
     let (mut wx, mut wy, mut total) = (0u64, 0u64, 0u64);
-    for (x, y, p) in im.enumerate_pixels() {
+    for (x, y, p) in visible_pixels(im) {
         let alpha = u64::from(p[3]);
-        if alpha == 0 {
-            continue;
-        }
         m.visible += 1;
         wx += u64::from(x) * alpha;
         wy += u64::from(y) * alpha;
@@ -529,7 +546,7 @@ fn measure(im: &RgbaImage) -> Metrics {
 
 fn analyze(im: &RgbaImage, frame: u32, metrics: Option<&Metrics>, a: &Value) -> Result<Value> {
     let mut bins = HashMap::<[u8; 4], u32>::new();
-    for p in im.pixels().filter(|p| p[3] != 0) {
+    for (_, _, p) in visible_pixels(im) {
         *bins.entry(p.0).or_default() += 1;
         ensure!(
             bins.len() <= 262144,
@@ -634,6 +651,9 @@ fn validate(s: &Sequence, images: &[RgbaImage], metrics: &[Metrics], a: &Value) 
     let lo = number(a, "minDurationMs", 20);
     let hi = number(a, "maxDurationMs", 1000);
     ensure!(hi >= lo, "maxDurationMs must be at least minDurationMs");
+    let plan = a["planRepairs"] == true;
+    ensure!(!plan || hi <= 65535, "repair duration must fit 1..65535 ms");
+    let mut fixes = std::collections::BTreeMap::new();
     let mut issues = Vec::new();
     let mut reference = None::<Point>;
     let n = images.len();
@@ -645,6 +665,12 @@ fn validate(s: &Sequence, images: &[RgbaImage], metrics: &[Metrics], a: &Value) 
         };
         let ms = s.durations_ms[i];
         if !(lo..=hi).contains(&ms) {
+            if plan {
+                fixes.insert(
+                    s.frames[i],
+                    json!({"frame":s.frames[i],"expectedMs":ms,"durationMs":ms.clamp(lo,hi)}),
+                );
+            }
             report("duration", json!({"durationMs":ms}))
         }
         let m = &metrics[i];
@@ -683,9 +709,11 @@ fn validate(s: &Sequence, images: &[RgbaImage], metrics: &[Metrics], a: &Value) 
             report("large_change", pair)
         }
     }
-    Ok(
-        json!({"frameCount":n,"totalDurationMs":s.durations_ms.iter().sum::<u32>(),"issueCount":issues.len(),"issues":issues}),
-    )
+    let mut result = json!({"frameCount":n,"totalDurationMs":s.durations_ms.iter().sum::<u32>(),"issueCount":issues.len(),"issues":issues});
+    if plan {
+        result["repairPlan"] = json!(fixes.into_values().collect::<Vec<_>>());
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -694,6 +722,7 @@ mod tests {
 
     fn sequence(width: u32, frames: Vec<u32>) -> Sequence {
         Sequence {
+            filename: String::new(),
             width,
             height: 1,
             columns: 1,
@@ -792,7 +821,7 @@ mod tests {
         image.put_pixel(1, 0, Rgba([1, 2, 3, 128]));
         image.save(task.path())?;
         let reply = task.finish(json!({"ok":true,"result":{"drawn":1},
-            "capture":{"frames":[2],"columns":1,"width":2,"height":1,
+            "capture":{"filename":"test.aseprite","frames":[2],"columns":1,"width":2,"height":1,
                 "durationsMs":[100],"markers":[null],"outside":[true]}}));
         let content = serde_json::to_value(reply)?["content"].take();
         let png = STANDARD.decode(content[0]["data"].as_str().unwrap())?;
@@ -824,7 +853,7 @@ mod tests {
         std::fs::write(&path, b"bad png")?;
         let reply = task.finish(json!({"ok":true,"result":{"steps":[1,2]},
             "saved":["edit.aseprite"],"recoveryWarning":"draft failed",
-            "capture":{"frames":[1],"columns":1,"width":2,"height":2,
+            "capture":{"filename":"test.aseprite","frames":[1],"columns":1,"width":2,"height":2,
                 "durationsMs":[100],"markers":[null],"outside":[false]}}));
         assert_ne!(reply.is_error, Some(true));
         let content = serde_json::to_value(reply)?["content"].take();

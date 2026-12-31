@@ -252,6 +252,12 @@ impl Editor {
             "live" => "live",
             _ => anyhow::bail!("unknown backend"),
         };
+        if a.get("expectedRevision").is_some() || a.get("expectedContext").is_some() {
+            ensure!(
+                mode == "live" && a["sprite"].is_u64() && a["expectedRevision"].is_string(),
+                "Live guard requires live backend, numeric sprite ID and expectedRevision"
+            );
+        }
         let increment = self.previews.request(mode, &a)?;
         // Export writes to disk, but does not mutate the reviewed canvas.
         let canvas_read_only = read_only
@@ -260,6 +266,7 @@ impl Editor {
                 "export"
                     | "export_sprite_sheet"
                     | "save_palette"
+                    | "save_style"
                     | "preview_animation"
                     | "export_unreal"
                     | "snapshot"
@@ -348,6 +355,7 @@ impl Editor {
                     self.paths(&mut op["args"]);
                 }
             }
+            "save_style" => return style::save(self, mode, &a).await,
             "snapshot" => return self.snapshot(mode, a).await,
             "export_unreal" => return self.export_unreal(mode, &a).await,
             "compose_preview" => {
@@ -356,8 +364,10 @@ impl Editor {
                 }
                 return self.preview(name, mode, a, None).await;
             }
-            "compare_frames" | "preview_animation" | "analyze_sprite" | "validate_animation"
-            | "extract_palette" => return self.inspect(name, mode, &a).await,
+            "check_style" | "compare_frames" | "preview_animation" | "analyze_sprite"
+            | "validate_animation" | "extract_palette" => {
+                return self.inspect(name, mode, &a).await;
+            }
             "render_preview" => return self.preview("render", mode, a, increment).await,
             "clipboard" if a["action"] == "get_image" => {
                 if a["file"].is_null() {
@@ -391,7 +401,13 @@ impl Editor {
             } else {
                 &info["filename"]
             };
-            a = json!({"sprite":sprite,"file":info["filename"]});
+            let mut save = json!({"sprite":sprite,"file":info["filename"]});
+            for field in ["expectedRevision", "expectedContext"] {
+                if let Some(v) = a.get(field) {
+                    save[field] = v.clone();
+                }
+            }
+            a = save;
         }
         let handler = if closing { "save_sprite" } else { name };
         let mut writes = writes::Writes::begin(handler, &mut a, mode != "batch", read_only)?;

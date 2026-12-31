@@ -205,7 +205,14 @@ async fn handshake(stream: TcpStream, extension: &Path) -> Result<(Socket, Value
         "expected authenticated bridge v2"
     );
     authenticate(&mut ws, extension).await?;
-    send(&mut ws, format!("RUNTIME\n{}", editor::RUNTIME)).await?;
+    send(
+        &mut ws,
+        format!(
+            "RUNTIME\n{}",
+            editor::RUNTIME.replace("@LIVE_EPOCH@", &session::random_id()?)
+        ),
+    )
+    .await?;
     let msg = read(&mut ws).await?;
     let mut r = decode(
         msg.strip_prefix("READY\n")

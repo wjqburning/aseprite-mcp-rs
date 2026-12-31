@@ -7164,6 +7164,43 @@
           "type": "object",
           "anyOf": [
             {
+              "description": "Check visible pixels in all frames, one tag or selected frames against a saved JSON profile. Return per-frame violations without changing the sprite.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "style"
+                  ]
+                },
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "JSON profile file. Relative paths use the MCP working directory."
+                },
+                "frames": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 512
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "file"
+              ],
+              "x-handler": "check_style"
+            },
+            {
               "description": "Measure a composited frame: visible bounds, opacity-weighted centroid, outline perimeter, isolated pixels, color histogram and canvas coverage. Transparent pixels are ignored.",
               "type": "object",
               "properties": {
@@ -7252,6 +7289,10 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 128
+                },
+                "planRepairs": {
+                  "type": "boolean",
+                  "description": "Return a read-only repairPlan to clamp out-of-range durations. Pass selected entries to edit_animation.repair."
                 },
                 "minDurationMs": {
                   "type": "integer",
@@ -7554,6 +7595,55 @@
           "type": "object",
           "anyOf": [
             {
+              "description": "Apply selected duration changes from analyze_frames.validate repairPlan in one transaction. Reject stale timings and duplicate frame numbers. Never delete frames.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "repair"
+                  ]
+                },
+                "changes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "frame",
+                      "expectedMs",
+                      "durationMs"
+                    ],
+                    "properties": {
+                      "frame": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      },
+                      "expectedMs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      },
+                      "durationMs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      }
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "changes"
+              ],
+              "x-handler": "repair_animation"
+            },
+            {
               "description": "Fill existing intermediate frames on one layer between two nonempty keys. Move the first pose between visible centers, interpolate cel opacity, optionally rotate progressively clockwise by degrees. Keys remain unchanged. Existing intermediate cels require overwrite=true.",
               "type": "object",
               "properties": {
@@ -7700,6 +7790,33 @@
         "operation": {
           "type": "object",
           "anyOf": [
+            {
+              "description": "Create a new JSON style profile from explicit rules. Does not render or change a sprite. Existing files are never replaced.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "style"
+                  ]
+                },
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "JSON profile file. Relative paths use the MCP working directory."
+                },
+                "profile": {
+                  "$ref": "data/style.json"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "file",
+                "profile"
+              ],
+              "x-handler": "save_style"
+            },
             {
               "description": "Exports a copy of the sprite to any format (png, gif, webp, jpg, bmp, tga, pcx, ico, qoi, flc, svg, css, ...). Options: scale, a tag or a 1-based frame range, a slice, specific layers, or a filename template like 'out_{frame}.png' ({frame} counts from 0). Single-image formats with several frames get one file per frame (name1.png, name2.png..., or starting from a trailing number in the name); the result lists every file written.",
               "type": "object",
