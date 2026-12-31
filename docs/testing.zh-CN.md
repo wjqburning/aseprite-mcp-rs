@@ -88,7 +88,7 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 
 ## 素材验收
 
-使用空闲的独立编辑器执行 `python3 -B tests/assets.py --live --stress --godot godot`。有授权的 Unity 6 编辑器可追加 `--unity /path/to/Unity`。两个引擎都使用临时项目。Godot 推进实际播放并逐帧核对，Unity 导入并采样精灵曲线。省略某个引擎只检查其生成文件。
+使用空闲的独立编辑器执行 `python3 -B tests/assets.py --live --stress --godot godot`。有授权的 Unity 6 编辑器可追加 `--unity /path/to/Unity`。两个引擎都使用临时项目。Godot 推进实际播放并逐帧核对。Unity 导入两份素材，在带有 Animator 和 SpriteRenderer 的临时对象上采样四段动画，要求 12 个采样点的精灵全部符合预期。省略某个引擎只检查其生成文件。
 
 执行 `python3 -B tests/profiles.py` 检查工具与技能筛选。追加 `--lazy /path/to/mcp-lazy` 检查切换配置后的工具列表缓存。可用 tiktoken 0.12.0 追加 `--tokens`，按 o200k_base 统计紧凑输入 Schema。
 

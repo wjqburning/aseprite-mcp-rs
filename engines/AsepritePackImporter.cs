@@ -39,6 +39,7 @@ public static class AsepritePackImporter
         Check(!string.IsNullOrEmpty(AssetDatabase.CreateFolder(root, "Generated")), "Cannot create output folder");
         try
         {
+            int samples = 0;
             for (int i=0; i<pack.assets.Length; i++)
             {
                 var entry = pack.assets[i];
@@ -72,10 +73,10 @@ public static class AsepritePackImporter
                     sprites[n] = sprite;
                 }
                 for (int j=0; j<sheet.clips.Length; j++)
-                    BuildClip(output+"/"+id+"_"+j+".anim", sheet.clips[j], sprites, sheet.frames);
+                    samples += BuildClip(output+"/"+id+"_"+j+".anim", sheet.clips[j], sprites, sheet.frames);
             }
             AssetDatabase.SaveAssets();
-            Debug.Log("ASEPRITE_PACK_OK Unity "+Application.unityVersion+" assets="+pack.assets.Length);
+            Debug.Log($"ASEPRITE_PACK_OK Unity {Application.unityVersion} assets={pack.assets.Length} samples={samples}");
         }
         catch
         {
@@ -84,7 +85,7 @@ public static class AsepritePackImporter
         }
     }
 
-    static void BuildClip(string path, Clip c, Sprite[] sprites, Frame[] frames)
+    static int BuildClip(string path, Clip c, Sprite[] sprites, Frame[] frames)
     {
         var keys = new List<ObjectReferenceKeyframe>();
         int elapsed = 0;
@@ -108,15 +109,19 @@ public static class AsepritePackImporter
         AnimationUtility.SetAnimationClipSettings(clip,settings);
         AssetDatabase.CreateAsset(clip,path);
         Check(Mathf.Abs(clip.length-elapsed/1000f)<0.0011f && clip.isLooping==(c.repeats==0), "Length or loop mismatch");
-        var actor = new GameObject("Check",typeof(SpriteRenderer));
+        // Unity 6 needs an Animator to sample the sprite reference on a non-legacy clip.
+        var actor = new GameObject("Check",typeof(SpriteRenderer),typeof(Animator));
         try
         {
+            var renderer = actor.GetComponent<SpriteRenderer>();
             for (int i=0; i<c.cells.Length; i++)
             {
                 int n = c.cells[i];
                 clip.SampleAnimation(actor,(c.startMs[i]+0.5f*frames[n].durationMs)/1000f);
-                Check(actor.GetComponent<SpriteRenderer>().sprite==sprites[n], "Wrong frame in "+c.name);
+                Check(renderer.sprite==sprites[n],
+                      $"Wrong frame in {c.name} at {c.startMs[i]} ms, expected {sprites[n].name}, got {renderer.sprite?.name ?? "null"}");
             }
+            return c.cells.Length;
         }
         finally { UnityEngine.Object.DestroyImmediate(actor); }
     }

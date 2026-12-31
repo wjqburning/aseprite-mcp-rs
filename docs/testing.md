@@ -88,7 +88,7 @@ Run `python3 -B tests/workflows.py --live --stress` with an empty dedicated edit
 
 ## Asset acceptance
 
-Run `python3 -B tests/assets.py --live --stress --godot godot` with a dedicated idle editor. Add `--unity /path/to/Unity` for a licensed Unity 6 Editor. Both engine checks use temporary projects. The Godot test advances playback and checks every frame. Unity imports and samples the sprite curves. Omitting an engine only checks its generated files.
+Run `python3 -B tests/assets.py --live --stress --godot godot` with a dedicated idle editor. Add `--unity /path/to/Unity` for a licensed Unity 6 Editor. Both engine checks use temporary projects. The Godot test advances playback and checks every frame. Unity imports two assets and samples four clips on a temporary object with an Animator and a SpriteRenderer. All 12 frame samples must match the expected sprites. Omitting an engine only checks its generated files.
 
 Run `python3 -B tests/profiles.py` to check tool and skill selection. Use `--lazy /path/to/mcp-lazy` to switch profiles and check cached catalogs. Add `--tokens` with tiktoken 0.12.0 for compact input schemas measured in o200k_base.
 

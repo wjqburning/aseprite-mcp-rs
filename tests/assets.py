@@ -223,7 +223,11 @@ def verify_engine(folder, exe, unity=False):
         if p.returncode or (marker and "ASEPRITE_PACK_OK" not in p.stdout):
             raise RuntimeError(p.stdout[-3000:])
         if marker:
-            print(next(s for s in p.stdout.splitlines() if "ASEPRITE_PACK_OK" in s))
+            result = next(s for s in p.stdout.splitlines() if "ASEPRITE_PACK_OK" in s)
+            if unity:
+                # Three two-frame directions and a separate six-frame default clip.
+                assert result.split()[-2:] == ["assets=2", "samples=12"], result
+            print(result)
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp).resolve()/"Game"
         if unity:
