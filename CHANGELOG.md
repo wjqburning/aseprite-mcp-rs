@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 (unreleased)
+
+- Request a PNG preview, pixel statistics and validation results with a single edit or batch. These optional results use the same post-edit frame across Batch, Session and Live.
+- Reuse a previous preview to request a smaller PNG patch. Clients can still request a full frame at any time.
+- Open a native file as a Session draft, review the changes and use a single-use `reviewId` to save back to the original. A changed draft requires a fresh review. A disk conflict preserves the recovery copy.
+- Strengthened Live save conflict checks, reset stale previews when documents change and enforced the timeout for Live dialogs.
+- Added a cross-platform MCPB build and checks for the Cargo package, including a temporary installation. Aseprite remains a separate dependency.
+- Published bilingual guides and reproducible benchmarks covering all three backends. Kept all 42 tool names, six skills and Bridge 0.2.0 compatibility.
+
 ## [0.9.0](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.9.0)
 
 - Added opt-in `backend=session` for 29 tools. Keep a headless Aseprite canvas, selection and undo history across calls. Save explicitly. `auto` still selects Live or Batch.
