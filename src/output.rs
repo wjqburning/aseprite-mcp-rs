@@ -201,17 +201,24 @@ impl Tracks {
                 .context("marker outside atlas")
         };
         for p in self.anchors {
-            anchors[index(p.frame)?].insert(
+            let previous = anchors[index(p.frame)?].insert(
                 p.name,
                 Point {
                     x: p.x as f64,
                     y: p.y as f64,
                 },
             );
+            ensure!(previous.is_none(), "duplicate anchor at frame {}", p.frame);
         }
-        for ev in self.events {
+        let mut cues = std::collections::HashSet::new();
+        for ev in &self.events {
+            ensure!(
+                cues.insert((ev.frame, &ev.name)),
+                "duplicate event at frame {}",
+                ev.frame
+            );
             let mut cue = json!({"name":ev.name});
-            if let Some(payload) = ev.payload {
+            if let Some(payload) = &ev.payload {
                 cue["payload"] = json!(payload)
             }
             events[index(ev.frame)?].push(cue);
@@ -295,6 +302,29 @@ fn publish(png: &Path, data: &Path, file: &Path, desc: &Path) -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn reject_ambiguous_atlas_markers() {
+    let seq: Sequence = serde_json::from_value(json!({
+        "filename":"test.png","width":8,"height":8,"columns":1,
+        "frames":[3],"durationsMs":[100],"markers":[null],"outside":[false]
+    }))
+    .unwrap();
+    let anchor = json!({"frame":3,"name":"step","x":1,"y":2});
+    let event = json!({"frame":3,"name":"step"});
+    for (field, marker, message) in [
+        ("anchors", anchor, "duplicate anchor"),
+        ("events", event, "duplicate event"),
+    ] {
+        let mut data = json!({"anchors":[],"events":[],"clips":[]});
+        data[field] = json!([marker, marker]);
+        let tracks: Tracks = serde_json::from_value(data).unwrap();
+        let error = tracks
+            .descriptor(&seq, Path::new("test.png"), &json!({}), (8, 8))
+            .unwrap_err();
+        assert!(error.to_string().contains(message));
+    }
+}
+
 #[test]
 fn collision() {
     let tmp = tempfile::tempdir().unwrap();

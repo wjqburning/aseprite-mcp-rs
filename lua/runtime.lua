@@ -133,6 +133,7 @@ function json.decode(s)
         ws()
         if s:sub(pos, pos) ~= '"' then err("expected key") end
         local k = str()
+        if obj[k] ~= nil then err("duplicate object key") end
         ws()
         if s:sub(pos, pos) ~= ":" then err("expected ':'") end
         pos = pos + 1
@@ -175,6 +176,8 @@ function json.decode(s)
   end
   local ok, res = pcall(value)
   if not ok then error(res, 0) end
+  ws()
+  if pos <= #s then err("trailing data") end
   return res
 end
 
@@ -2026,9 +2029,48 @@ end)
 -- Handlers: frames
 ----------------------------------------------------------------------
 
+-- The native editor can change the timeline without updating plugin properties.
+-- Only inspection and explicit deletion may address a detached marker.
+function MCP.validate_track(track, entries, frameCount)
+  if getmetatable(entries) ~= ARRAY_MT then fail("Invalid %s track: expected array",track.label) end
+  local seen = {}
+  for i,p in ipairs(entries) do
+    if type(p) ~= "table" or type(p.name) ~= "string" or not p.name:find("%S") then
+      fail("Invalid %s at entry %d",track.label,i)
+    end
+    native_integer(p.frame,track.label..".frame",1,math.maxinteger)
+    if track == anchorTrack then
+      native_integer(p.x,"anchor.x",math.mininteger,math.maxinteger)
+      native_integer(p.y,"anchor.y",math.mininteger,math.maxinteger)
+    elseif p.payload ~= nil and type(p.payload) ~= "string" then
+      fail("Invalid event payload at entry %d",i)
+    end
+    if frameCount then
+      if p.frame > frameCount then fail("Stale %s '%s' at frame %d",track.label,p.name,p.frame) end
+      local names = seen[p.frame] or {}
+      if names[p.name] then fail("Duplicate %s '%s' at frame %d",track.label,p.name,p.frame) end
+      names[p.name],seen[p.frame] = true,names
+    end
+  end
+  return entries
+end
+
+function MCP.decode_track(track, raw, frameCount)
+  if raw == nil then return json.array({}) end
+  if type(raw) ~= "string" then fail("Invalid %s track: expected JSON",track.label) end
+  return MCP.validate_track(track,json.decode(raw),frameCount)
+end
+
+function MCP.inspect_track(spr, track)
+  return MCP.decode_track(track,spr.properties(track.key)[track.field])
+end
+
 local function read_track(spr, track)
-  local raw = spr.properties(track.key)[track.field]
-  return raw and json.decode(raw) or json.array({})
+  return MCP.decode_track(track,spr.properties(track.key)[track.field],#spr.frames)
+end
+
+function MCP.timeline_tracks(spr)
+  return {[anchorTrack]=read_track(spr,anchorTrack), [eventTrack]=read_track(spr,eventTrack)}
 end
 
 local function save_track(spr, track, entries)
@@ -2047,9 +2089,9 @@ local function copy_marker(p, n)
 end
 
 -- Timeline edits and metadata changes belong to the same undo transaction.
-local function remap_tracks(spr, mapper, copyFrom, inserted)
+local function remap_tracks(spr, tracks, mapper, copyFrom, inserted)
   for _, track in ipairs({anchorTrack, eventTrack}) do
-    local entries = read_track(spr, track)
+    local entries = tracks[track]
     if #entries > 0 then
       local out = json.array({})
       for _, p in ipairs(entries) do
@@ -2057,6 +2099,7 @@ local function remap_tracks(spr, mapper, copyFrom, inserted)
         p.frame = mapper(p.frame)
         if p.frame then out[#out+1] = p end
       end
+      tracks[track] = MCP.validate_track(track,out,#spr.frames)
       save_track(spr, track, out)
     end
   end
@@ -2076,7 +2119,7 @@ end
 
 local function marker_handler(track)
   return function(spr,a)
-    local entries = read_track(spr, track)
+    local entries = a.action == "set" and read_track(spr,track) or MCP.inspect_track(spr,track)
     local values = a[track.field]
     if a.action == "list" then
       if values or a.frames then fail("list accepts only an optional name") end
@@ -2098,8 +2141,9 @@ local function marker_handler(track)
       end
       local out = json.array({})
       for _, p in ipairs(entries) do
-        if p.name == a.name and change[p.frame] then
-          if not setting then change[p.frame] = nil end
+        if p.name == a.name and change[p.frame] ~= nil then
+          if not change[p.frame] then fail("Duplicate %s '%s' at frame %d",track.label,p.name,p.frame) end
+          change[p.frame] = false
         else out[#out+1] = p end
       end
       if setting then
@@ -2107,7 +2151,12 @@ local function marker_handler(track)
           v.name = a.name
           out[#out+1] = v
         end
-      elseif next(change) then fail("Missing %s '%s' at frame %d",track.label,a.name,next(change)) end
+        MCP.validate_track(track,out,#spr.frames)
+      else
+        for n,missing in pairs(change) do
+          if missing then fail("Missing %s '%s' at frame %d",track.label,a.name,n) end
+        end
+      end
       save_track(spr, track, out)
       entries = out
     end
@@ -2237,6 +2286,7 @@ handler("add_frames", true, function(a)
   local at = a.at or (#spr.frames + 1)
   if at > #spr.frames + 1 then fail("'at' out of range") end
   if a.copyFrom then MCP.frame(spr, a.copyFrom) end
+  local tracks = MCP.timeline_tracks(spr)
   local created = {}
   app.transaction("MCP add frames", function()
     for i = 1, count do
@@ -2251,7 +2301,7 @@ handler("add_frames", true, function(a)
         spr:newFrame(source)
         relocate_frame(spr, source + 1, inserted)
       end
-      remap_tracks(spr, function(n) return n >= inserted and n+1 or n end, source, inserted)
+      remap_tracks(spr, tracks, function(n) return n >= inserted and n+1 or n end, source, inserted)
       if a.durationMs then spr.frames[inserted].duration = a.durationMs / 1000 end
       created[#created + 1] = inserted
     end
@@ -2263,11 +2313,12 @@ handler("delete_frames", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local list = edit_frames(spr, a)
   if #list >= #spr.frames then fail("Cannot delete every frame") end
+  local tracks = MCP.timeline_tracks(spr)
   table.sort(list, function(x, y) return x > y end)
   app.transaction("MCP delete frames", function()
     for _, n in ipairs(list) do
       spr:deleteFrame(spr.frames[n])
-      remap_tracks(spr, function(i)
+      remap_tracks(spr, tracks, function(i)
         if i ~= n then return i > n and i-1 or i end
       end)
     end
@@ -2344,6 +2395,7 @@ handler("move_frame", true, function(a)
   local to = a.to
   if to < 1 or to > #spr.frames then fail("'to' out of range") end
   if from == to then return { frames = #spr.frames } end
+  local tracks = MCP.timeline_tracks(spr)
   local destination,ranges,plan = plan_move(spr,from,to)
   app.transaction("MCP move frame", function()
     for _,item in ipairs(plan) do item.cel.image = item.image end
@@ -2353,7 +2405,7 @@ handler("move_frame", true, function(a)
         set_tag_range(r.tag,spr.frames[r.first],spr.frames[r.last])
       end
     end
-    remap_tracks(spr,destination)
+    remap_tracks(spr,tracks,destination)
   end)
   return { frames = #spr.frames }
 end)
@@ -3636,6 +3688,7 @@ end
 handler("mirror_animation", true, function(a)
   local spr = MCP.sprite(a.sprite)
   local list, selected = scope(spr, a)
+  local tracks = MCP.timeline_tracks(spr)
   local tag = a.tag and MCP.tag(spr, a.tag)
   if a.newTag then
     if not tag then fail("newTag requires a source tag") end
@@ -3663,7 +3716,7 @@ handler("mirror_animation", true, function(a)
       end
     end
   end
-  local points = read_track(spr, anchorTrack)
+  local points = tracks[anchorTrack]
   for i = 1, #points do
     local p = points[i]
     if selected[p.frame] then
@@ -3702,7 +3755,7 @@ handler("mirror_animation", true, function(a)
     end
     if #points > 0 then save_track(spr, anchorTrack, points) end
     if a.newTag then
-      local events = read_track(spr, eventTrack)
+      local events = tracks[eventTrack]
       local count = #events
       for i=1,count do
         local p = events[i]
@@ -4130,8 +4183,8 @@ handler("snapshot", false, function(a)
             or not same_tile_metadata(old,current),
           limitations=json.array({"Layer entries compare stack positions, up to 64 changes. Names over 512 bytes are omitted.",
             "Tile artwork, color profiles and private extension properties are not fully compared."}),
-          anchorsChanged=not same_table(read_track(old,anchorTrack),read_track(current,anchorTrack)),
-          eventsChanged=not same_table(read_track(old,eventTrack),read_track(current,eventTrack)),
+          anchorsChanged=not same_table(MCP.inspect_track(old,anchorTrack),MCP.inspect_track(current,anchorTrack)),
+          eventsChanged=not same_table(MCP.inspect_track(old,eventTrack),MCP.inspect_track(current,eventTrack)),
           tagsChanged=not same_table(tags(old),tags(current)),
           frames=#current.frames, snapshotFrames=#old.frames}
 end)
@@ -4155,9 +4208,6 @@ local function atlas_tracks(spr, tag, first, last)
   local function selected(track)
     local result = json.array({})
     for _, p in ipairs(read_track(spr,track)) do
-      if p.frame < 1 or p.frame > #spr.frames then
-        fail("Stale %s '%s' at frame %d",track.label,p.name,p.frame)
-      end
       if p.frame >= first and p.frame <= last then result[#result+1] = p end
     end
     return result
@@ -5010,6 +5060,11 @@ metadata_handler("properties", function(a) return a.action ~= "get" end, functio
   local key = a.pluginKey
   if changed then
     if MCP.ctx.noChange then fail("Properties changed during inspection") end
+    if obj == spr and key and (a.action=="set" or a.action=="replace") then
+      for _,track in ipairs({anchorTrack,eventTrack}) do
+        if key == track.key then MCP.decode_track(track,a.values[track.field],#spr.frames) end
+      end
+    end
     if a.action=="set" then
       for k,v in pairs(a.values) do if not same_table(p[k],v) then p[k]=v end end
     elseif a.action=="delete" then

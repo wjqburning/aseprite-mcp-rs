@@ -12,6 +12,7 @@ import zlib
 from acceptance import SERVER, ROOT, bounds, fails, op, session, wait_for_editor
 from asset_edges import edges
 from asset_safety import safety
+from marker_safety import marker_safety
 
 
 def reference(file):
@@ -215,6 +216,7 @@ def check(c, root, backend, rounds=1):
     finally:
         if backend != "batch":
             call("close_sprite", discardChanges=True)
+    marker_safety(c,backend,work,rounds)
     edges(c,backend,work,rounds)
     safety(c,backend,work,rounds)
     return work

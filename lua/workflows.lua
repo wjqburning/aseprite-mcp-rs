@@ -137,6 +137,7 @@ end
 
 handler("preview_directions",false,function(a)
   local spr = MCP.sprite(a.sprite)
+  MCP.timeline_tracks(spr)
   local rows = directions(spr,a)
   check_size(spr.width*spr.height*#rows)
   local sheet = Image(spr.width*4,spr.height*(#rows//4),ColorMode.RGB)
