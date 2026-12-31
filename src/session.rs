@@ -125,7 +125,9 @@ struct Document {
     review: Option<Review>,
     draft: PathBuf,
     draft_version: Option<writes::Stamp>,
-    conflicts: std::collections::BTreeSet<(PathBuf, Option<String>)>,
+    // Report the names used by the caller. Keep aliases and file identities
+    // on the same records so every version remains protected until rescue.
+    conflicts: std::collections::BTreeSet<writes::Source>,
     recovery_error: Option<String>,
 }
 
@@ -340,7 +342,7 @@ impl Session {
             "handle":doc.map(|d|&d.handle),"file":doc.and_then(|d|d.source.as_ref().map(|s|&s.file)),
             "reviewRequired":doc.is_some_and(|d|d.review.is_some() && d.conflicts.is_empty()),
             "saveConflict":doc.is_some_and(|d|!d.conflicts.is_empty()),
-            "conflictFiles":doc.into_iter().flat_map(|d|d.conflicts.iter().map(|(p,_)|p)).collect::<std::collections::BTreeSet<_>>(),
+            "conflictFiles":doc.into_iter().flat_map(|d|d.conflicts.iter().map(|s|&s.file)).collect::<std::collections::BTreeSet<_>>(),
             "draft":current.map(|d|&d.draft),
             "recoveryError":error,
             "recoveryDir":self.recovery,"recoveryFiles":drafts,"idleSeconds":IDLE.as_secs()}),
@@ -350,11 +352,13 @@ impl Session {
     pub fn tabs(&self) -> Value {
         let mut tabs = Vec::new();
         if let Some(d) = &self.document {
-            if let Some(source) = &d.source {
-                tabs.push(json!({"id":d.id,"filename":source.file,"resolved":source.resolved,"revision":source.revision}));
-            }
-            for (path, revision) in &d.conflicts {
-                tabs.push(json!({"filename":path,"revision":revision}));
+            for (id, source) in d
+                .source
+                .iter()
+                .map(|s| (Some(d.id), s))
+                .chain(d.conflicts.iter().map(|s| (None, s)))
+            {
+                tabs.push(json!({"id":id,"filename":source.file,"resolved":source.resolved,"revision":source.revision}));
             }
             tabs.push(json!({"filename":d.draft,"revision":d.draft_version.as_ref().map(writes::Stamp::revision)}));
         }
@@ -377,18 +381,12 @@ impl Session {
             if let Some(review) = &mut doc.review {
                 review.id = None;
             }
-            if let Some(previous) = &doc.source {
-                for path in [&previous.file, &previous.resolved] {
-                    doc.conflicts
-                        .insert((path.clone(), Some(previous.revision.clone())));
-                }
-            }
-            doc.conflicts
-                .insert((file.to_owned(), writes::input_revision(file)));
-            doc.conflicts
-                .insert((file.to_owned(), Some(published.clone())));
+            doc.conflicts.extend(doc.source.iter().cloned());
+            doc.conflicts.extend(writes::Source::read(file));
+            let source = writes::Source::published(file, published);
+            doc.conflicts.insert(source.clone());
             if acknowledged {
-                doc.source = Some(writes::Source::published(file, published));
+                doc.source = Some(source);
             }
         }
     }
@@ -689,6 +687,41 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn conflict_reports_requested_paths_but_protects_resolved_paths_too() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut session = Session::new(tmp.path(), 1000, 1000);
+        let subdir = tmp.path().join("sub");
+        fs::create_dir(&subdir)?;
+        let original = subdir.join("..").join("source.aseprite");
+        fs::write(&original, b"original")?;
+        let source = writes::Source::read(&original).unwrap();
+        let resolved = source.resolved.clone();
+        assert_ne!(original, resolved);
+        session
+            .complete(
+                "open_sprite",
+                &json!({"file":original,"draft":true}),
+                true,
+                &mut json!({"result":{"id":1}}),
+                Some(source),
+            )
+            .await?;
+        let target = tmp.path().join("save.aseprite");
+        fs::write(&target, b"published")?;
+        let revision = writes::input_revision(&target).unwrap();
+        fs::write(&target, b"external")?;
+        session.mark_save_conflict(&target, revision, true);
+        let status = session.status()?;
+        let files = status["conflictFiles"].as_array().unwrap();
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files.contains(&json!(original)) && files.contains(&json!(target)));
+        fs::remove_dir(subdir)?;
+        fs::rename(&resolved, tmp.path().join("moved.aseprite"))?;
+        assert!(writes::Writes::check_new_outputs(&session.tabs(), &[&resolved]).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn failed_publication_confirmation_pins_both_names_until_rescued() -> Result<()> {

@@ -61,7 +61,7 @@ fn revision_identity(revision: &str) -> Result<Identity> {
 }
 
 // A read may follow a symbolic link. A write still requires a regular leaf.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Source {
     pub file: PathBuf,
     pub resolved: PathBuf,
