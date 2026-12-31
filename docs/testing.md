@@ -116,3 +116,5 @@ The asset suite also checks byte and timestamp stability, redo playback, nested 
 Stress mode repeats 100 cycles per backend. Each cycle checks unchanged properties, a PNG with a text comment, rejection of overflow before request tracking, and forward and reverse moves with overlapping tags. Tests also verify split-tag rollback, undo and redo, saved integer limits and exported clip membership.
 
 The asset suite deletes a frame through the native API, then repeats a paint and failed mirror transaction 100 times per backend for each detached track in stress mode. It checks the file, pixels, history, tags, markers and absence of partial exports. After explicit repair it reopens the sprite and verifies the new frame and exported events. Separate fixtures cover duplicate anchors and events.
+
+The suite renders indexed frames after reopening, checks multi-frame insertions and deletions, and exercises rollback on missing colors and overflowing anchor offsets. Stress mode repeats these failures 100 times per backend and checks every legal frame duration in Session. All three backends verify exact timing after repair, movement, mirroring, save and atlas export.

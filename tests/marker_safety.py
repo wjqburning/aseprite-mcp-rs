@@ -6,6 +6,100 @@ from asset_edges import canvas
 from asset_safety import stamp
 
 
+def timing_limits(c, backend, work, rounds):
+    def times():
+        return c.call("inspect_sprite", **target, operation=dict(kind="info"))["frameDurationsMs"]
+
+    def repair(changes):
+        return c.call("edit_animation", **target, operation=dict(kind="repair", changes=changes))["applied"]
+
+    path = work/"milliseconds.aseprite"
+    with canvas(c,backend,path,width=2,height=2,frames=2,frameDurationMs=1001) as target:
+        assert times() == [1001,1001]
+        change = [dict(frame=1,expectedMs=1001,durationMs=1003)]
+        assert repair(change)==1 and times()==[1003,1001]
+        before = stamp(path)
+        assert repair(change)==0 and stamp(path)==before
+        steps = [op("edit_frames.set_duration",frame=2,durationMs=65535),
+                 op("edit_frames.add",durationMs=65526,empty=True),
+                 op("edit_frames.move",**{"from":1,"to":2}),
+                 op("edit_tags_and_slices.add_tag",name="run_east",**{"from":2,"to":3})]
+        c.call("apply_batch",**target,operations=steps)
+        c.call("edit_animation",**target,operation=dict(kind="directions",prefix="run",directions=4,generate=["west"]))
+        expected = [65535,1003,65526,1003,65526]
+        assert times()==expected
+        if backend!="batch":
+            c.call("undo_redo",**target,action="undo")
+            assert times()==expected[:3]
+            c.call("undo_redo",**target,action="redo")
+            c.call("save_sprite",**target)
+    target = dict(backend="batch",sprite=str(path))
+    assert times()==expected
+    dest = work/"timed-pack"
+    c.call("export_assets",**target,operation=dict(kind="pack",file=str(dest)))
+    frames = json.loads((dest/"sprite_00.json").read_text())["frames"]
+    assert [f["durationMs"] for f in frames]==expected
+
+    # Cover the full native range in 128 transactions without 65,535 processes.
+    if rounds>1 and backend=="session":
+        with canvas(c,backend,work/"sweep.aseprite",width=1,height=1,frames=512) as target:
+            previous = times()
+            for start in range(1,65536,512):
+                values = list(range(start,min(start+512,65536)))
+                changes = [dict(frame=i+1,expectedMs=previous[i],durationMs=v) for i,v in enumerate(values)]
+                assert repair(changes)==sum(previous[i]!=v for i,v in enumerate(values))
+                previous = times()
+                assert previous[:len(values)]==values
+            print("Session verified all 65535 frame durations")
+    print(backend,"millisecond repair, move, mirror, saved and exported timing passed")
+
+
+def anchor_limits(c, backend, work, rounds):
+    path = work/"extreme.aseprite"
+    lo,hi = -(2**63),2**63-1
+    with canvas(c,backend,path,width=3,height=3,frames=3) as target:
+        def batch(*ops):
+            return c.call("apply_batch",**target,operations=list(ops))
+
+        def anchors(source,dest):
+            return op("edit_animation_tracks.anchors",action="set",name="foot",points=[
+                dict(frame=i,x=x,y=y) for i,(x,y) in enumerate([source,source,dest],1)])
+
+        def pixel():
+            return c.call("inspect_sprite",**target,operation=dict(
+                kind="pixels",frame=3,layer=1,format="hex",rect=bounds(1,1)))["rows"][0][0]
+
+        def history():
+            info = c.call("inspect_sprite",**target,operation=dict(kind="info"))
+            return [info[k] for k in ("frames","modified","undoSteps","redoSteps","frameDurationsMs")]
+
+        def propagate(tool):
+            return c.call(tool,**target,operation=dict(kind="propagate",layer=1,anchor="foot",
+                baseFrame=1,sourceFrame=2,frames=[3],rect=bounds(0,0)))
+
+        batch(*(op("draw.pixels",layer=1,frame=i,pixels=[dict(x=int(i==3),y=int(i==3),color=color)])
+                for i,color in enumerate(["#ff0000","#00ff00","#ff0000"],1)))
+        for axis,source,dest in [("horizontal",(hi,0),(lo,1)),("vertical",(0,hi),(1,lo))]:
+            batch(anchors(source,dest))
+            disk,initial = stamp(path),history()
+            for tool in ("preview","edit_animation"):
+                fails("Anchor coordinate overflow",propagate,tool)
+            for _ in range(rounds):
+                fails("Anchor coordinate overflow",batch,op("edit_frames.set_duration",frame=1,durationMs=1001),
+                      op("edit_animation.mirror",axis=axis,frames=[3]))
+                assert stamp(path)==disk
+            assert history()==initial and pixel()=="#ff0000ff"
+        batch(anchors((lo,lo),(hi,hi)))
+        fails("Anchor coordinate overflow",propagate,"edit_animation")
+        batch(anchors((0,0),(hi,hi)))
+        assert propagate("edit_animation")["affected"]==0 and pixel()=="#ff0000ff"
+        # Coordinates outside the canvas can still have a valid relative offset.
+        batch(anchors((hi-1,-10),(hi,-9)))
+        assert propagate("preview")["affected"]==1 and pixel()=="#ff0000ff"
+        assert propagate("edit_animation")["affected"]==1 and pixel()=="#00ff00ff"
+    print(backend,rounds,"anchor overflow rollback pairs, alignment and safe offsets passed")
+
+
 def marker_safety(c, backend, work, rounds):
     direction = dict(prefix="walk", directions=4)
     generate = dict(direction, generate=["west"])

@@ -238,7 +238,7 @@ def palette_chunks(data):
         at += size
 
 
-def indexed(c, backend, work):
+def indexed(c, backend, work, rounds):
     # Aseprite Lua can only set the first palette. Insert a second native
     # palette key at frame 2 using a chunk from the same editor version.
     def make(name, colors):
@@ -262,6 +262,7 @@ def indexed(c, backend, work):
             if at!=pos+12 or count:
                 struct.pack_into(fmt,buf,at,count+inc)
         return buf
+    indexed_edits(c,backend,work,rounds,fixture("swapped",[green,red]),fixture("missing",[blue,green]))
     for possible, colors in [(False,[green,blue]),(True,[green,red])]:
         image = fixture("alternate"+str(possible),colors)
         for mirror in (False,True):
@@ -289,21 +290,81 @@ def indexed(c, backend, work):
                 edit()
                 if backend!="batch":
                     c.call("save_sprite",**target)
-            actual = c.call("run_lua",backend="batch",sprite=str(path),mutates=False,code="""
-                local s=app.sprite
-                local out={}
-                for n=1,#s.frames do
-                  local img=Image(4,4,ColorMode.RGB)
-                  img:clear()
-                  img:drawSprite(s,n)
-                  for x=0,3 do
-                    local p=img:getPixel(x,1)
-                    if app.pixelColor.rgbaA(p)>0 then table.insert(out,{x,app.pixelColor.rgbaR(p),app.pixelColor.rgbaG(p)}) end
-                  end
-                end
-                return out""")
+            actual = indexed_rows(c,path)
             expected = [[1,255,0],[2,0,255],[3,0,255],[2,255,0]] if mirror else [[2,0,255],[3,0,255],[1,255,0]]
             assert actual==expected,(mirror,actual)
+
+
+def indexed_rows(c,path):
+    return c.call("run_lua",backend="batch",sprite=str(path),mutates=False,code="""
+        local s,out=app.sprite,{}
+        for i=1,#s.frames do
+          local img=Image(4,4,ColorMode.RGB)
+          img:clear()
+          img:drawSprite(s,i)
+          local row={}
+          for x=0,3 do
+            local p=img:getPixel(x,1)
+            if app.pixelColor.rgbaA(p)>0 then
+              assert(app.pixelColor.rgbaA(p)==255 and app.pixelColor.rgbaB(p)==0)
+              row[#row+1]=x
+              row[#row+1]=app.pixelColor.rgbaR(p)
+              row[#row+1]=app.pixelColor.rgbaG(p)
+            end
+          end
+          out[i]=#row==0 and "empty" or row
+        end
+        return out""")
+
+
+def indexed_edits(c, backend, work, rounds, swapped, missing):
+    def info():
+        s = c.call("inspect_sprite",**target,operation=dict(kind="info"))
+        return [s[k] for k in ("frames","undoSteps","redoSteps","modified","frameDurationsMs")]
+
+    def insert(**kw):
+        return c.call("apply_batch",**target,operations=[
+            op("edit_frames.set_duration",frame=1,durationMs=1003),op("edit_frames.add",**kw)])
+
+    def delete(frames):
+        return c.call("remove_content",**target,operation=dict(kind="frames",frames=frames))
+
+    path = work/"no-match.aseprite"
+    path.write_bytes(missing)
+    with canvas(c,backend,path) as target:
+        first,disk = info(),stamp(path)
+        for _ in range(rounds):
+            fails("exact palette match",insert,at=1,empty=True)
+            fails("exact palette match",delete,[1])
+            assert stamp(path)==disk
+        fails("exact palette match",insert,at=4,copyFrom=1)
+        assert info()==first and stamp(path)==disk
+
+    # Render after reopening so checking an unchanged index under the wrong
+    # palette cannot pass. Each source frame has a different x position.
+    red,green = [1,255,0],[2,0,255]
+    last = [3,0,255]
+    for name,edit,expected in [
+        ("empty",lambda: insert(at=1,empty=True),["empty",red,green,last]),
+        ("copies",lambda: insert(at=1,copyFrom=2,count=2),[green,green,red,green,last]),
+        ("append",lambda: insert(at=4,copyFrom=1),[red,green,last,red]),
+        ("delete",lambda: delete([1]),[green,last]),
+        ("multiple",lambda: delete([1,2]),[last]),
+    ]:
+        path = work/f"timeline-{name}.aseprite"
+        path.write_bytes(swapped)
+        with canvas(c,backend,path) as target:
+            before = info()
+            edit()
+            assert info()[0]==len(expected)
+            if backend!="batch":
+                c.call("undo_redo",**target,action="undo")
+                assert info()[4]==before[4] and path.read_bytes()==swapped
+                c.call("undo_redo",**target,action="redo")
+                c.call("save_sprite",**target)
+        actual = indexed_rows(c,path)
+        assert actual==expected,(name,actual)
+    print(backend,rounds,"indexed insert/delete rollback pairs, copies and saved colors passed")
 
 
 def safety(c,backend,work,rounds):
@@ -313,5 +374,4 @@ def safety(c,backend,work,rounds):
     print(backend, rounds, "property, PNG comment, numeric ID and forward/reverse tag cycles passed")
     reference_paths(c,backend,work)
     namespaces(c,backend,work)
-    indexed(c,backend,work)
     print(backend, rounds, "read/repair pairs, redo, property round trips, source guards and palette checks passed")

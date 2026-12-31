@@ -11,8 +11,8 @@ import zlib
 
 from acceptance import SERVER, ROOT, bounds, fails, op, session, wait_for_editor
 from asset_edges import edges
-from asset_safety import safety
-from marker_safety import marker_safety
+from asset_safety import indexed, safety
+from marker_safety import anchor_limits, marker_safety, timing_limits
 
 
 def reference(file):
@@ -38,6 +38,9 @@ def check(c, root, backend, rounds=1):
         assert not c.call("inspect_editor", backend=backend, operation=dict(kind="sprites"))
     work = root / ("assets-" + backend)
     work.mkdir()
+    timing_limits(c,backend,work,rounds)
+    anchor_limits(c,backend,work,rounds)
+    indexed(c,backend,work,rounds)
     src = work / "input.png"
     reference(src)
     original = src.read_bytes()

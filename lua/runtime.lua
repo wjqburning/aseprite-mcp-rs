@@ -920,6 +920,14 @@ function MCP.duration_ms(frame)
   return math.floor(frame.duration * 1000 + 0.5)
 end
 
+function MCP.set_duration_ms(frame, ms)
+  native_integer(ms,"durationMs",1,65535)
+  -- The native setter truncates seconds * 1000. Stay inside the requested
+  -- millisecond even after floating-point conversion (also safe for rounding).
+  frame.duration = (ms + 0.25) / 1000
+  if MCP.duration_ms(frame) ~= ms then fail("Cannot preserve frame duration of %d ms",ms) end
+end
+
 function MCP.sprite_info(s, opts)
   opts = opts or {}
   local info = MCP.sprite_summary(s)
@@ -1275,7 +1283,7 @@ local function flat_png(spr)
      png.mode ~= spr.colorMode or (png.palette and png.palette ~= spr.palettes[1]) or
      #spr.frames ~= 1 or #spr.layers ~= 1 or #spr.tags > 0 or #spr.slices > 0 or
      #spr.tilesets > 0 or has_metadata(spr) or spr.pixelRatio.width ~= 1 or
-     spr.pixelRatio.height ~= 1 or math.abs(spr.frames[1].duration - 0.1) > 0.0001 or
+     spr.pixelRatio.height ~= 1 or MCP.duration_ms(spr.frames[1]) ~= 100 or
      spr.properties(anchorTrack.key)[anchorTrack.field] or spr.properties(eventTrack.key)[eventTrack.field] then
     return false
   end
@@ -1660,7 +1668,7 @@ handler("new_sprite", false, function(a)
     for i = 2, a.frames do spr:newEmptyFrame(i) end
   end
   if a.frameDurationMs then
-    for _, f in ipairs(spr.frames) do f.duration = a.frameDurationMs / 1000 end
+    for _, f in ipairs(spr.frames) do MCP.set_duration_ms(f,a.frameDurationMs) end
   end
   if a.palette then MCP.set_palette(spr, a.palette) end
   if a.background ~= nil then
@@ -2029,6 +2037,15 @@ end)
 -- Handlers: frames
 ----------------------------------------------------------------------
 
+-- Off-canvas anchors are valid. Never let a wrapped coordinate land on artwork.
+function MCP.anchor_difference(left,right)
+  if (right > 0 and left < math.mininteger + right) or
+     (right < 0 and left > math.maxinteger + right) then
+    fail("Anchor coordinate overflow")
+  end
+  return left-right
+end
+
 -- The native editor can change the timeline without updating plugin properties.
 -- Only inspection and explicit deletion may address a detached marker.
 function MCP.validate_track(track, entries, frameCount)
@@ -2040,8 +2057,8 @@ function MCP.validate_track(track, entries, frameCount)
     end
     native_integer(p.frame,track.label..".frame",1,math.maxinteger)
     if track == anchorTrack then
-      native_integer(p.x,"anchor.x",math.mininteger,math.maxinteger)
-      native_integer(p.y,"anchor.y",math.mininteger,math.maxinteger)
+      p.x = math.tointeger(native_integer(p.x,"anchor.x",math.mininteger,math.maxinteger))
+      p.y = math.tointeger(native_integer(p.y,"anchor.y",math.mininteger,math.maxinteger))
     elseif p.payload ~= nil and type(p.payload) ~= "string" then
       fail("Invalid event payload at entry %d",i)
     end
@@ -2254,7 +2271,7 @@ end
 -- the undo transaction and remaps tracks using the final timeline only.
 local function relocate_frame(spr, from, to)
   if from == to then return end
-  local duration = spr.frames[from].duration
+  local duration = MCP.duration_ms(spr.frames[from])
   -- Removing a tag's only frame would destroy the tag and its metadata.
   local singles = {}
   for _, tag in ipairs(spr.tags) do
@@ -2271,7 +2288,7 @@ local function relocate_frame(spr, from, to)
       if c then c.frameNumber = insertAt end
     end
   end
-  spr.frames[insertAt].duration = duration
+  MCP.set_duration_ms(spr.frames[insertAt],duration)
   for _, tag in ipairs(singles) do
     local dest = spr.frames[insertAt]
     set_tag_range(tag,dest,dest)
@@ -2287,6 +2304,11 @@ handler("add_frames", true, function(a)
   if at > #spr.frames + 1 then fail("'at' out of range") end
   if a.copyFrom then MCP.frame(spr, a.copyFrom) end
   local tracks = MCP.timeline_tracks(spr)
+  local copies
+  if not a.empty then
+    copies = {source=a.copyFrom or math.max(1,at-1),first=at,count=count}
+  end
+  local plan = MCP.frame_remaps(spr,function(n) return n >= at and n+count or n end,copies)
   local created = {}
   app.transaction("MCP add frames", function()
     for i = 1, count do
@@ -2302,26 +2324,35 @@ handler("add_frames", true, function(a)
         relocate_frame(spr, source + 1, inserted)
       end
       remap_tracks(spr, tracks, function(n) return n >= inserted and n+1 or n end, source, inserted)
-      if a.durationMs then spr.frames[inserted].duration = a.durationMs / 1000 end
+      if a.durationMs then MCP.set_duration_ms(spr.frames[inserted],a.durationMs) end
       created[#created + 1] = inserted
     end
+    MCP.apply_frame_remaps(plan)
   end)
   return { created = json.array(created), frames = #spr.frames }
 end)
 
 handler("delete_frames", true, function(a)
   local spr = MCP.sprite(a.sprite)
-  local list = edit_frames(spr, a)
+  local list,removed = edit_frames(spr, a)
   if #list >= #spr.frames then fail("Cannot delete every frame") end
   local tracks = MCP.timeline_tracks(spr)
+  local destinations,kept = {},0
+  for n=1,#spr.frames do
+    if not removed[n] then
+      kept = kept+1
+      destinations[n] = kept
+    end
+  end
+  local function destination(n) return destinations[n] end
+  local plan = MCP.frame_remaps(spr,destination)
   table.sort(list, function(x, y) return x > y end)
   app.transaction("MCP delete frames", function()
     for _, n in ipairs(list) do
       spr:deleteFrame(spr.frames[n])
-      remap_tracks(spr, tracks, function(i)
-        if i ~= n then return i > n and i-1 or i end
-      end)
     end
+    MCP.apply_frame_remaps(plan)
+    remap_tracks(spr,tracks,destination)
   end)
   return { deleted = json.array(list), frames = #spr.frames }
 end)
@@ -2331,7 +2362,7 @@ handler("set_frame_duration", true, function(a)
   if a.durationMs == nil then fail("durationMs is required") end
   local list = edit_frames(spr, a)
   app.transaction("MCP frame duration", function()
-    for _, n in ipairs(list) do spr.frames[n].duration = a.durationMs / 1000 end
+    for _, n in ipairs(list) do MCP.set_duration_ms(spr.frames[n],a.durationMs) end
   end)
   local fr = {}
   for i, f in ipairs(spr.frames) do fr[i] = MCP.duration_ms(f) end
@@ -2358,7 +2389,7 @@ handler("repair_animation", true, function(a)
     if MCP.ctx.noChange then fail("Animation changed during timing check") end
     app.transaction("MCP repair animation timing", function()
       for _, fix in ipairs(changes) do
-        spr.frames[fix.frame].duration = fix.durationMs / 1000
+        MCP.set_duration_ms(spr.frames[fix.frame],fix.durationMs)
       end
     end)
   end
@@ -2398,8 +2429,8 @@ handler("move_frame", true, function(a)
   local tracks = MCP.timeline_tracks(spr)
   local destination,ranges,plan = plan_move(spr,from,to)
   app.transaction("MCP move frame", function()
-    for _,item in ipairs(plan) do item.cel.image = item.image end
     relocate_frame(spr, from, to)
+    MCP.apply_frame_remaps(plan)
     for _,r in ipairs(ranges) do
       if r.tag.fromFrame.frameNumber~=r.first or r.tag.toFrame.frameNumber~=r.last then
         set_tag_range(r.tag,spr.frames[r.first],spr.frames[r.last])
@@ -3588,23 +3619,45 @@ local function remapped(cel, dest)
   if changed then return img end
 end
 
-function MCP.frame_remaps(spr,destination)
+local function copied_image(cel,dest)
+  return remapped(cel,dest) or cel.image:clone()
+end
+
+-- Plan from the original pixels to the final frame numbers. Native newFrame
+-- can quantize through an intermediate palette before the copy is relocated.
+function MCP.frame_remaps(spr,destination,copies)
   local plan,total = {},0
-  if spr.colorMode==ColorMode.INDEXED and #spr.palettes>1 then
-    for _,c in ipairs(spr.cels) do
-      local n = destination(c.frameNumber)
-      if n~=c.frameNumber and palette_at(spr,n).frameNumber~=palette_at(spr,c.frameNumber).frameNumber then
-        total = total+c.image.width*c.image.height
-        check_size(total)
-        local img = remapped(c,n)
-        if img then
-          writable_frame(c.layer,c.frame)
-          plan[#plan+1] = {cel=c,image=img}
-        end
+  if spr.colorMode~=ColorMode.INDEXED or #spr.palettes==1 then return plan end
+  local function prepare(c,n,convert)
+    total = total+c.image.width*c.image.height
+    check_size(total)
+    local img = convert(c,n)
+    if img then plan[#plan+1] = {layer=c.layer,frame=n,image=img} end
+  end
+  for _,c in ipairs(spr.cels) do
+    local src = c.frameNumber
+    local n = destination(src)
+    if n and n~=src and palette_at(spr,n).frameNumber~=palette_at(spr,src).frameNumber then
+      prepare(c,n,remapped)
+    end
+    if copies and src==copies.source then
+      for i=copies.first,copies.first+copies.count-1 do
+        prepare(c,i,copied_image)
       end
     end
   end
   return plan
+end
+
+function MCP.apply_frame_remaps(plan)
+  for _,item in ipairs(plan) do
+    local cel = item.layer:cel(item.frame)
+    if not cel then fail("Missing palette remap target at frame %d",item.frame) end
+    if not cel.image:isEqual(item.image) then
+      writable_frame(item.layer,cel.frame)
+      cel.image = item.image
+    end
+  end
 end
 
 local function visible(spr, background, frame)
@@ -3709,7 +3762,7 @@ handler("mirror_animation", true, function(a)
         local b = c.bounds
         total = total + b.width*b.height
         check_size(total)
-        local img = remapped(c,target[n]) or c.image:clone()
+        local img = copied_image(c,target[n])
         img:flip(vertical and FlipType.VERTICAL or FlipType.HORIZONTAL)
         local pos = vertical and native_position(b.x, spr.height-b.y-b.height) or native_position(spr.width-b.x-b.width, b.y)
         plan[#plan+1] = {cel=c, image=img, pos=pos, dest=target[n]}
@@ -3724,14 +3777,15 @@ handler("mirror_animation", true, function(a)
         p = copy_marker(p, target[p.frame])
         points[#points+1] = p
       end
-      if vertical then p.y = spr.height-1-p.y else p.x = spr.width-1-p.x end
+      if vertical then p.y = MCP.anchor_difference(spr.height-1,p.y)
+      else p.x = MCP.anchor_difference(spr.width-1,p.x) end
     end
   end
   app.transaction("MCP mirror animation", function()
     if a.newTag then
       for _, n in ipairs(list) do
         local f = spr:newEmptyFrame(target[n])
-        f.duration = spr.frames[n].duration
+        MCP.set_duration_ms(f,MCP.duration_ms(spr.frames[n]))
       end
       -- Aseprite extends tags touching the old end when appending frames.
       for _, t in ipairs(spr.tags) do
@@ -4169,7 +4223,7 @@ handler("snapshot", false, function(a)
   for i=1,length do
     local absent = i>#left or i>#right
     if absent or resized or not equal(i) then diff[#diff+1]=i end
-    if absent or left[i].duration~=right[i].duration then timing[#timing+1]=i end
+    if absent or MCP.duration_ms(left[i])~=MCP.duration_ms(right[i]) then timing[#timing+1]=i end
   end
   local function tags(s)
     local out = {}

@@ -195,8 +195,11 @@ local function patch(a,apply)
     local c=layer:cel(n)
     local p,origin=points[n],points[a.sourceFrame]
     if not p or not origin or not c then return nil,"missing cel or anchor" end
-    local x,y=rect.x+p.x-origin.x,rect.y+p.y-origin.y
-    if x<0 or y<0 or x+rect.width>spr.width or y+rect.height>spr.height then return nil,"outside canvas" end
+    local dx,dy=MCP.anchor_difference(p.x,origin.x),MCP.anchor_difference(p.y,origin.y)
+    -- Bound the deltas before adding even a small canvas coordinate.
+    if dx < -rect.x or dy < -rect.y or dx > spr.width-rect.width-rect.x or
+       dy > spr.height-rect.height-rect.y then return nil,"outside canvas" end
+    local x,y=rect.x+dx,rect.y+dy
     return {cel=c,x=x,y=y,image=c.image,ox=x-c.position.x,oy=y-c.position.y}
   end
   local src,base=region(a.sourceFrame),region(a.baseFrame)
