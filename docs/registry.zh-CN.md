@@ -11,9 +11,9 @@ Aseprite MCP RS 是本地 stdio 服务，需单独安装 Aseprite。MCPB 仅包�
 本地复现时，把同一提交的四个平台原生压缩包和各自的校验文件放在同一个 `packages` 目录。macOS 使用 `lipo`，Linux 使用 `llvm-lipo`。将示例标签替换为对应的稳定版本，使用新的输出目录。
 
 ```sh
-python3 -B scripts/mcpb.py v0.10.0 packages --output bundle
-python3 -B tests/mcpb.py v0.10.0 bundle
-python3 -B scripts/mcpb.py v0.10.0 bundle
+python3 -B scripts/mcpb.py v0.11.0 packages --output bundle
+python3 -B tests/mcpb.py v0.11.0 bundle
+python3 -B scripts/mcpb.py v0.11.0 bundle
 mcp-publisher validate bundle/server.json --offline
 ```
 

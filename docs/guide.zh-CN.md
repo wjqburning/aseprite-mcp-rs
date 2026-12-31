@@ -150,7 +150,7 @@ Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tok
 
 工具定义由 [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp) 的工具清单转换，沿用其 Lua 运行时、桥接扩展、命令和偏好数据，修正了多边形选择行为。原 MIT 声明见 [LICENSE](../LICENSE)。内嵌的 [Aseprite API 文档](https://github.com/aseprite/api) 保留[独立许可](../data/api/LICENSE.txt)。本项目不含 Aseprite 应用程序。
 
-## 草稿审阅和增量 PNG（未发布）
+## 草稿审阅和增量 PNG
 
 图块的公开属性和数据变化会计入 `metadataChanged`。Live 重新打开相同路径的文档时，独立预览和编辑反馈都会重新发送完整预览图。
 

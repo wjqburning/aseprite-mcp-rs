@@ -150,7 +150,7 @@ The Rust server uses the MCP Rust SDK (rmcp), yaml_serde, jsonschema, Tokio, tok
 
 The tool definitions were adapted from [shin2344234/aseprite-mcp 0.1.1](https://github.com/shin2344234/aseprite-mcp). This project reuses its Lua runtime, bridge extension, command data, and preference data, with a fix for polygon selections. See the original [MIT license](../LICENSE). The embedded [Aseprite API documentation](https://github.com/aseprite/api) retains its [own license](../data/api/LICENSE.txt). Aseprite is distributed separately.
 
-## Draft review and incremental PNGs (unreleased)
+## Draft review and incremental PNGs
 
 Public tile properties and tile data participate in `metadataChanged`. Reopening a Live document at the same path resets the preview baseline, including for edit feedback.
 

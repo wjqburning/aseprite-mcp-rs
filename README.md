@@ -8,53 +8,89 @@
 [![MIT](https://img.shields.io/badge/license-MIT-318354)](LICENSE)
 [![Aseprite MCP RS on Glama](https://glama.ai/mcp/servers/wjqburning/aseprite-mcp-rs/badges/score.svg)](https://glama.ai/mcp/servers/wjqburning/aseprite-mcp-rs)
 
-**Headless and live pixel art editing for AI agents**
+**Edit pixel art in Aseprite with Codex or Claude Code.** Check animation loops and export sprite sheets headlessly, or edit an open canvas in real time.
 
-Aseprite MCP RS is a local Rust [MCP](https://modelcontextprotocol.io/) server. Use Codex or Claude Code to check a sprite animation frame by frame in the background or edit an open Aseprite canvas. Preview GIFs and export sprite sheets for Unreal Paper2D.
+Local [MCP](https://modelcontextprotocol.io/) server · Rust · **42 tools** · [6 agent skills](docs/guide.md#agent-skills)
 
-[Documentation](https://wjqburning.github.io/aseprite-mcp-rs/) · [Download](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · [Codex](docs/clients.md#codex) · [Claude Code](docs/clients.md#claude-code) · [Examples](docs/examples.md) · [Benchmarks](docs/benchmark.md)
+[Quick start](#quick-start) · [Editing modes](#editing-modes) · [New in v0.11.0](#new-in-v0110) · [Documentation](https://wjqburning.github.io/aseprite-mcp-rs/) · [Benchmarks](docs/benchmark.md)
 
-![A fox running through a moonlit forest, animated and exported with Aseprite MCP](docs/assets/moonrun.gif)
+![Moonrun, a fox running through a moonlit forest](docs/assets/moonrun.gif)
 
-[Open the 24-frame sprite](docs/assets/moonrun.aseprite) · [Try the GIF export](docs/examples.md#moonrun)
+**Moonrun** · 192 × 54 px · 24 frames · [Download the sprite](docs/assets/moonrun.aseprite) · [Recreate this GIF](docs/examples.md#moonrun)
 
 ## Quick start
 
-**Install [Aseprite](https://www.aseprite.org/) separately.** Choose one way to install the local MCP server. All packages include 42 tools and 6 skills.
+### 1. Install the server
 
-| Installation | How to get the server |
+Install [Aseprite](https://www.aseprite.org/) separately, then choose one installation method.
+
+| Method | Instructions |
 | --- | --- |
-| [Homebrew](https://github.com/wjqburning/homebrew-tap) · Apple Silicon or Intel Mac | `brew install wjqburning/tap/aseprite-mcp-rs` |
-| [crates.io](https://crates.io/crates/aseprite-mcp-rs) · stable Rust and Cargo | `cargo install --locked aseprite-mcp-rs` · Windows needs [MSVC](docs/clients.md#windows-x64). |
-| [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest) · clients with binary MCPB support | Search for `io.github.wjqburning/aseprite-mcp-rs` and install the unsigned `.mcpb` bundle if your client allows it. |
-| [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · macOS, Windows x64 or Linux x64 | [Verify and extract](docs/clients.md#platforms) the native archive for your platform. |
+| [Homebrew](https://github.com/wjqburning/homebrew-tap) · Apple Silicon and Intel Macs | `brew install wjqburning/tap/aseprite-mcp-rs` |
+| [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · macOS, Windows x64, Linux x64 | [Verify and extract](docs/clients.md#platforms) the archive for your platform. |
+| [crates.io](https://crates.io/crates/aseprite-mcp-rs) · stable Rust and Cargo | `cargo install --locked aseprite-mcp-rs`. Windows also requires [MSVC](docs/clients.md#windows-x64). |
+| [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest) | Search for `io.github.wjqburning/aseprite-mcp-rs` if your client accepts unsigned binary `.mcpb` bundles. |
 
-[Configure your client](docs/clients.md) to run the installed executable over stdio. Use `command -v aseprite-mcp-rs` on macOS or Linux, or `(Get-Command aseprite-mcp-rs).Source` in PowerShell to find it on your PATH. If the client registered the bundle for you, skip manual setup.
+### 2. Connect your client
 
-Call `get_status` and check `batch.version` for the Aseprite version. If the editor is missing, set [`ASEPRITE_PATH`](docs/guide.md#environment-variables). Only connect trusted clients. The server can run Lua and editor commands, read and write files, and access the clipboard.
+[Codex](docs/clients.md#codex) · [Claude Code](docs/clients.md#claude-code) · [Claude Desktop](docs/clients.md#claude-desktop) · [Antigravity](docs/clients.md#antigravity)
 
-[Step-by-step installation](https://wjqburning.github.io/aseprite-mcp-rs/headless/) · `mcp-name: io.github.wjqburning/aseprite-mcp-rs`
+Set the stdio command to the executable’s absolute path unless your client registered the bundle automatically.
 
-## Try it
+<details>
+<summary>Show Codex and Claude Code configuration</summary>
 
-Copy the sprite above to an empty working directory. Leave the Aseprite GUI closed and ask your agent:
+To find the path, run `command -v aseprite-mcp-rs` on macOS or Linux, or `(Get-Command aseprite-mcp-rs).Source` in PowerShell. Substitute it below.
 
-> Open `moonrun.aseprite` in Session mode. Preview frames 1 and 24, check how the loop joins, then close the canvas without changing the original.
+**Codex** — Add this entry to `~/.codex/config.toml` and start a new session.
 
-To start from scratch, [draw a pixel](docs/examples.md#draw-and-read-a-pixel) and [make a two-frame GIF](docs/examples.md#batch-edits-and-animation-checks).
+```toml
+[mcp_servers.aseprite-mcp]
+command = "/absolute/path/to/aseprite-mcp-rs"
+```
 
-## Choose an editing mode
+**Claude Code** — Register the server for your user account.
 
-| `backend` | Behavior |
-| --- | --- |
-| `batch` | Opens a file in a fresh process for each call. Edits save by default. |
-| [`session`](docs/guide.md#headless-session) | Keeps one headless canvas, selection and undo history across calls. Save explicitly. |
-| `live` | Edits a tab in the connected GUI, including unsaved changes. |
-| `auto` (default) | Uses the live editor when connected, otherwise falls back to batch. |
+```sh
+claude mcp add --transport stdio --scope user aseprite-mcp -- /absolute/path/to/aseprite-mcp-rs
+```
 
-Previewing all 24 frames above took a median 130.6 ms in Session and 1,860 ms in Batch on an Apple M5 Pro. [See all six runs](docs/benchmark.md).
+</details>
 
-For live editing, call `prepare_editor` with `{"operation":{"kind":"launch"}}` to install the bridge if needed and start Aseprite. Confirm that `get_status` reports `live.connected: true`.
+Only connect trusted clients. The server can run Lua and editor commands, read and write files, and access the clipboard.
+
+Call `get_status` and check `batch.version` for the Aseprite version. If missing, set [`ASEPRITE_PATH`](docs/guide.md#environment-variables).
+
+### 3. Check an animation loop
+
+Save [moonrun.aseprite](docs/assets/moonrun.aseprite) in your working directory. Try this prompt with the editor closed.
+
+> Open `moonrun.aseprite` in a headless Session. Check the frame timing and compare frame 24 with frame 1. Show the difference mask and the number of changed pixels. Close the canvas without saving.
+
+You should see **24 frames at 80 ms each**. At the loop seam, **1,847 pixels** change color. The [difference mask](docs/examples.md#batch-edits-and-animation-checks) marks them in gold.
+
+## Editing modes
+
+| `backend` | Best for | Effect on your work |
+| --- | --- | --- |
+| [`session`](docs/guide.md#headless-session) | Inspect and refine a sprite over several calls. | One headless canvas keeps your selection and undo history. Save explicitly. |
+| `batch` | Process files or run a fixed sequence with `apply_batch`. | Each call starts a fresh process. **Edits save by default.** |
+| `live` | Watch edits as they happen in Aseprite. | Edits affect the open tab, including unsaved work. |
+
+The default `auto` uses Live when connected and Batch otherwise. Select `session` explicitly. Open a native file with `draft: true` in Session to require review before saving back to the original.
+
+For Live, call `prepare_editor` with `{"operation":{"kind":"launch"}}` to install the bridge if needed and start Aseprite. Check that `get_status` reports `live.connected` as `true`.
+
+On an Apple M5 Pro, previewing all 24 Moonrun frames took **130.6 ms in Session** and **1,860 ms in Batch** (medians over [six runs on v0.9.0](docs/benchmark.md)).
+
+## New in v0.11.0
+
+- **[Match a reference style](docs/guide.md#learn-and-review-a-pixel-style)** — Derive rules from approved sprites, compare outlines and colors, then preview fixes before exporting a new flattened PNG.
+- **[Refine a walk cycle](docs/guide.md#sprite-workflows-and-engine-delivery)** — Detect foot sliding, preview four or eight directions and apply corrections across frames where pixels still match.
+- **[Export to Godot 4 or Unity 6](docs/guide.md#sprite-workflows-and-engine-delivery)** — Package sprites and animation clips in a new directory. For Unreal, use [Paper2D export](docs/examples.md#export_paper2d).
+- **[Choose a tool profile](docs/guide.md#sprite-workflows-and-engine-delivery)** — Start with `--tools base` for inspection and previews, or keep all 42 tools enabled by default.
+
+See the [changelog](CHANGELOG.md) for reference image conversion, animation timing repairs and safeguards for Live edits.
 
 ## Build from source
 
@@ -64,13 +100,16 @@ cd aseprite-mcp-rs
 cargo build --release --locked
 ```
 
+Set the client command to the absolute path of `target/release/aseprite-mcp-rs` (`.exe` on Windows).
+
 ## Documentation
 
-- [Setup and editing guide](docs/guide.md) · [Agent skills](docs/guide.md#agent-skills) · [File safety](docs/guide.md#saving-and-exporting)
-- [Examples](docs/examples.md) · [Animation and snapshots](docs/examples.md#animation-editing-and-snapshots) · [Unreal Paper2D](docs/examples.md#export_paper2d)
-- [Tool schemas](tools.json) · [Migration from 0.6](MIGRATION.md) · [Tests](docs/testing.md)
-- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+- **Get started** · [Installation](https://wjqburning.github.io/aseprite-mcp-rs/headless/) · [Draw a pixel](docs/examples.md#draw-and-read-a-pixel) · [Make a GIF](docs/examples.md#batch-edits-and-animation-checks)
+- **Edit safely** · [Saving files](docs/guide.md#saving-safely) · [Animation and snapshots](docs/examples.md#animation-editing-and-snapshots) · [Tool schemas](tools.json)
+- **Project** · [Changelog](CHANGELOG.md) · [Migration from 0.6](MIGRATION.md) · [Tests](docs/testing.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## Credits and licenses
 
-Based on [shin2344234/aseprite-mcp](https://github.com/shin2344234/aseprite-mcp). See the [MIT license](LICENSE), the [Aseprite API documentation license](data/api/LICENSE.txt), and [full credits](docs/guide.md#credits-and-licenses).
+Based on [shin2344234/aseprite-mcp](https://github.com/shin2344234/aseprite-mcp). See the [MIT license](LICENSE), the [Aseprite API documentation license](data/api/LICENSE.txt) and [full credits](docs/guide.md#credits-and-licenses).
+
+`mcp-name: io.github.wjqburning/aseprite-mcp-rs`

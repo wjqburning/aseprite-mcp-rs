@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.11.0](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.11.0)
+
+- Derive a style profile from approved frames, check candidates against it and compare a sprite with a reference image. Preview palette, outline and isolated-pixel fixes. Export requires the matching `previewId` and writes a new flattened PNG. Default repair blocks new or worsened violations.
+- Downsample reference images into a chosen palette on a transparent RGB layer, with optional border background removal.
+- Detect foot sliding and preview timing repairs. Mirror missing directions from tagged animations and propagate local fixes to matching pixels using named anchors. Preserve indexed colors, frame timing, tags and event data when editing animations.
+- Export a fresh asset directory with a manifest, sprites and clips for Godot 4, Unity 6 or a custom importer. Unity packs include an editor importer. Existing Paper2D export remains available.
+- Guard Live operations with document and context revisions. Track writes by `requestId` and cancel queued work. Check the result of a running write before retrying it.
+- Select tool groups with `--tools`. The default still exposes all 42 tool names and six skills. The Live bridge remains at 0.2.0.
+- Automate Homebrew and MCP Registry updates from verified GitHub release assets.
+
 ## [0.10.0](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.10.0)
 
 - Request a PNG preview, pixel statistics and validation results with a single edit or batch. These optional results use the same post-edit frame across Batch, Session and Live.

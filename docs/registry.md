@@ -11,9 +11,9 @@ Run **CI → Run workflow** on a trusted branch. The four native builds must pas
 To reproduce, download the four native CI archives and their checksums from one commit into a single directory called `packages`. Use macOS with `lipo` or Linux with `llvm-lipo`. Replace the example tag with the matching stable version. Use a fresh output directory.
 
 ```sh
-python3 -B scripts/mcpb.py v0.10.0 packages --output bundle
-python3 -B tests/mcpb.py v0.10.0 bundle
-python3 -B scripts/mcpb.py v0.10.0 bundle
+python3 -B scripts/mcpb.py v0.11.0 packages --output bundle
+python3 -B tests/mcpb.py v0.11.0 bundle
+python3 -B scripts/mcpb.py v0.11.0 bundle
 mcp-publisher validate bundle/server.json --offline
 ```
 

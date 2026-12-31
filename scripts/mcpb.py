@@ -14,7 +14,7 @@ from release import NAME, OWNER, ROOT, SERVER_ID, version
 REPO = f"https://github.com/{OWNER}/{NAME}"
 HOME = f"https://{OWNER}.github.io/{NAME}/"
 TITLE = "Aseprite MCP RS"
-DESCRIPTION = "Headless and live pixel art editing, animation checks and Paper2D export. Requires Aseprite."
+DESCRIPTION = "Pixel art, style checks and exports to Godot, Unity and Unreal Paper2D. Requires Aseprite."
 MAC = f"server/darwin/{NAME}"
 LINUX = f"server/linux/{NAME}"
 WINDOWS = f"server/win32/{NAME}.exe"
