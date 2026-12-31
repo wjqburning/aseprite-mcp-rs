@@ -2,7 +2,7 @@ use super::*;
 use std::{collections::HashSet, fmt::Write};
 
 // The manifest and every dependency become visible as a unit. A racing writer
-// may even have created an empty directory, which ordinary Unix rename replaces.
+// may even have created an empty directory, which fs::rename can replace.
 fn publish_dir(stage: tempfile::TempDir, dest: &Path) -> Result<()> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -31,7 +31,7 @@ fn publish_dir(stage: tempfile::TempDir, dest: &Path) -> Result<()> {
         }
     }
     #[cfg(windows)]
-    fs::rename(stage.path(), dest)?;
+    crate::windows::rename_exclusive(stage.path(), dest)?;
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         return Err(anyhow::anyhow!(
@@ -235,6 +235,27 @@ libraries = {{&"": SubResource("clips")}}"#,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publish_pack_once_and_preserve_existing_contents() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dest = root.path().join("动画 pack");
+        let stage = stage_for(&dest)?;
+        fs::write(stage.path().join("manifest.json"), b"original")?;
+        publish_dir(stage, &dest)?;
+
+        let next = stage_for(&dest)?;
+        fs::write(next.path().join("manifest.json"), b"replacement")?;
+        assert!(publish_dir(next, &dest).is_err());
+        assert_eq!(fs::read(dest.join("manifest.json"))?, b"original");
+
+        let file = root.path().join("art");
+        fs::write(&file, b"existing")?;
+        assert!(publish_dir(stage_for(&file)?, &file).is_err());
+        assert_eq!(fs::read(file)?, b"existing");
+        Ok(())
+    }
+
     #[test]
     fn never_replace_concurrent_pack() -> Result<()> {
         let root = tempfile::tempdir()?;

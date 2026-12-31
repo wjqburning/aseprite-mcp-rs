@@ -104,6 +104,20 @@ pub fn same_name(a: &Path, b: &Path) -> Result<bool> {
     Ok(result == CSTR_EQUAL)
 }
 
+pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> Result<()> {
+    let wide = |path: &Path| -> Result<Vec<u16>> {
+        let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+        ensure!(!units.contains(&0), "NUL in Windows path");
+        units.push(0);
+        Ok(units)
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
+    // Zero flags forbid both replacing the destination and copying across volumes.
+    // SAFETY: both NUL-terminated UTF-16 paths live through the synchronous call.
+    ok(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })?;
+    Ok(())
+}
+
 // Windows cannot take a byte-range lock on a directory. CREATE_NEW never
 // touches an existing file and the kernel removes this marker even on exit.
 pub fn lock(dir: &Path) -> io::Result<File> {
