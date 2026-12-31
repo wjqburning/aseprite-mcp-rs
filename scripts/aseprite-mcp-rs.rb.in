@@ -1,0 +1,41 @@
+class AsepriteMcpRs < Formula
+  desc "MCP server for headless and live pixel art editing in Aseprite"
+  homepage "https://github.com/wjqburning/aseprite-mcp-rs"
+  version "@VERSION@"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/wjqburning/aseprite-mcp-rs/releases/download/v#{version}/aseprite-mcp-rs-v#{version}-aarch64-apple-darwin.tar.gz"
+      sha256 "@ARM@"
+    end
+    on_intel do
+      url "https://github.com/wjqburning/aseprite-mcp-rs/releases/download/v#{version}/aseprite-mcp-rs-v#{version}-x86_64-apple-darwin.tar.gz"
+      sha256 "@INTEL@"
+    end
+  end
+
+  depends_on :macos
+
+  def install
+    bin.install "aseprite-mcp-rs"
+    pkgshare.install "skills"
+    (pkgshare/"data/api").install "data/api/LICENSE.txt"
+  end
+
+  def caveats
+    <<~EOS
+      Install Aseprite separately. Use #{opt_bin}/aseprite-mcp-rs as the stdio command.
+      The six optional skill folders are in #{opt_pkgshare}/skills.
+    EOS
+  end
+
+  test do
+    request = { jsonrpc: "2.0", id: 1, method: "initialize",
+                params: { protocolVersion: "2025-11-25", capabilities: {},
+                          clientInfo: { name: "homebrew", version: "1" } } }
+    response = pipe_output(bin/"aseprite-mcp-rs", "#{request.to_json}\n", 0)
+    assert_equal version.to_s, JSON.parse(response.lines.first).dig("result", "serverInfo", "version")
+    assert_equal 6, (pkgshare/"skills").glob("*/SKILL.md").size
+  end
+end

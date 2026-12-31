@@ -44,6 +44,15 @@ Previewing all 24 frames above took a median 130.6 ms in Session and 1,860 ms in
 
 For live editing, call `prepare_editor` with `{"operation":{"kind":"launch"}}` to install the bridge if needed and start Aseprite. Confirm that `get_status` reports `live.connected: true`.
 
+## Install with Homebrew on macOS
+
+```sh
+brew install wjqburning/tap/aseprite-mcp-rs
+echo "$(brew --prefix)/bin/aseprite-mcp-rs"
+```
+
+The tap installs the GitHub release for Apple Silicon or Intel. Use the printed path as the stdio command. Install Aseprite separately. [Homebrew Tap](https://github.com/wjqburning/homebrew-tap) · [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest)
+
 ## Install with Cargo
 
 Use stable Rust and Cargo. On Windows, install the [MSVC toolchain](docs/clients.md#windows-x64). Aseprite is a separate installation.

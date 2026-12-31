@@ -1,14 +1,22 @@
-name: Publish existing MCPB to MCP Registry
+name: Sync MCP Registry and Homebrew
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      HOMEBREW_TAP_SSH_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
-        description: Published stable release tag containing the verified MCPB
+        description: Published stable release tag
         required: true
         type: string
       publish:
-        description: Publish to the public MCP Registry after validation
+        description: Publish to the MCP Registry and push the Homebrew formula
         required: true
         default: false
         type: boolean
@@ -16,32 +24,93 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: distribution-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+
 jobs:
+  check:
+    if: >-
+      github.repository == 'wjqburning/aseprite-mcp-rs' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'release' && github.event.action == 'published' &&
+        github.ref == format('refs/tags/{0}', inputs.tag)))
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require a published stable GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName |
+            jq -e --arg tag "$TAG" '(.tagName == $tag) and (.isDraft == false) and (.isPrerelease == false)'
+
   registry:
-    if: github.ref == 'refs/heads/main' && github.repository == 'wjqburning/aseprite-mcp-rs'
+    needs: check
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
-    env:
-      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check published assets and registry metadata
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release view "$TAG" --json isDraft,isPrerelease,tagName |
-            jq -e --arg tag "$TAG" '(.tagName == $tag) and (.isDraft == false) and (.isPrerelease == false)'
           gh release download "$TAG" --dir packages -p "aseprite-mcp-rs-$TAG.mcpb" -p "aseprite-mcp-rs-$TAG.mcpb.sha256" -p server.json
           python3 -B scripts/mcpb.py "$TAG" packages
           bash scripts/registry-validator.sh
           "$RUNNER_TEMP/mcp-publisher" validate packages/server.json --offline
-      - name: Publish using GitHub OIDC
-        if: inputs.publish
+          python3 -B scripts/registry_status.py packages/server.json >> "$GITHUB_OUTPUT"
+      - name: Publish a missing version using GitHub OIDC
+        if: (github.event_name == 'release' || inputs.publish) && steps.verify.outputs.present == 'false'
         run: |
           "$RUNNER_TEMP/mcp-publisher" login github-oidc
           "$RUNNER_TEMP/mcp-publisher" publish packages/server.json
+          python3 -B scripts/registry_status.py packages/server.json --require
+
+  homebrew:
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      FORMULA: Formula/aseprite-mcp-rs.rb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the two published Mac archives and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --dir packages -p "aseprite-mcp-rs-$TAG-*-apple-darwin.tar.gz*"
+      - name: Check out the tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wjqburning/homebrew-tap
+          ref: main
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+          persist-credentials: ${{ github.event_name == 'release' || inputs.publish }}
+      - name: Verify checksums and prepare formula
+        run: |
+          python3 -B scripts/homebrew.py "$TAG" packages "tap/$FORMULA"
+          ruby -c "tap/$FORMULA"
+          git -C tap diff --check
+          git -C tap diff -- "$FORMULA"
+      - name: Update the tap only when the formula changes
+        if: github.event_name == 'release' || inputs.publish
+        working-directory: tap
+        run: |
+          if git diff --quiet -- "$FORMULA"; then
+            git push --dry-run origin HEAD:main
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update aseprite-mcp-rs to $TAG" -- "$FORMULA"
+          git push origin HEAD:main

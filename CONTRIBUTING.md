@@ -13,6 +13,7 @@ cargo build --release --locked
 python3 -B tests/batch_process.py
 python3 -B tests/skills.py
 bash scripts/package.sh
+python3 -B tests/distribution.py
 python3 -B tests/crate.py
 ```
 
@@ -26,4 +27,4 @@ Pushes to `main` and `feature/**` and pull requests test Linux and Windows x64. 
 
 Only publication of a GitHub Release with a tag matching `v<package version>` triggers asset uploads. All targets must pass first. The workflow does not create tags or releases, overwrite existing assets, or distribute Aseprite.
 
-Full CI also assembles a [cross-platform MCPB](docs/registry.md) from the four native archives. Publishing to the official MCP Registry requires a separate manual workflow with publication explicitly enabled.
+Full CI also assembles a [cross-platform MCPB](docs/registry.md) from the four native archives. Stable releases sync the official MCP Registry and Homebrew tap after the GitHub assets upload. Use the [distribution workflow](.github/workflows/registry.yml) on `main` for manual checks or retries.
