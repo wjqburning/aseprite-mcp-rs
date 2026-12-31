@@ -185,3 +185,15 @@ Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tok
 - 为每次写入指定唯一的顶层 `requestId`，丢失应答后用同一 ID 调用 `get_status`。取消等待后操作仍可能完成。相同请求可回放已缓存的结果，参数不同时拒绝执行。记录只在当前 MCP 进程中保留，完成后 10 分钟过期，最多 1,024 条、共 16 MiB，单次结果最多缓存 256 KiB。容量不足时拒绝新的带编号写入。状态未知、重启或记录过期后，先核对文件或画布，再决定是否重试。
 - 用 `export_assets` 保存规范，传 `operation={"kind":"style","file":"hero.json","profile":{"width":32,"height":32,"padding":1,"hardAlpha":true,"maxColors":16,"palette":["#20263A","#73C26B"]}}`。只允许写新文件。对不同素材调用 `analyze_frames` 并传 `operation={"kind":"style","file":"hero.json"}`。逐帧检查合成画面中的可见 RGB 颜色，最多列出 16 个违规色样。
 - 用 `analyze_frames` 预览修复，传 `operation={"kind":"validate","planRepairs":true,"minDurationMs":20,"maxDurationMs":1000}`。从 `repairPlan` 选取要修改的项，作为 `edit_animation` 的 `kind=repair` 操作的 `changes` 数组。每项包含 frame、expectedMs 和 durationMs。原时长已变化时整批拒绝，已修正的帧跳过。空帧和重复帧只报告。
+
+## 素材处理与引擎交付
+
+启动时传入工具集，例如 `aseprite-mcp-rs --tools drawing,animation` 或 `mcp-lazy run --idle-timeout 0 -- aseprite-mcp-rs --tools base`。默认 `all` 保留 42 个工具原名。`base` 提供文档管理、检查和预览。`drawing`、`animation`、`export` 在基础工具上增加对应功能，可用逗号组合。直接调用和批量步骤都会拒绝未启用的工具，依赖缺失的 Skills 也会隐藏。工具集只精简上下文，不提供权限隔离。
+
+- `draw.reference` 接受 RGB 或索引色参考图、透明 RGB 图层、帧、目标宽高和十六进制 RGB 色板。可用 `background` 与 `tolerance` 去掉与边缘四连通的背景。按透明度加权平均颜色，再按 `alphaThreshold`（默认 128）判定透明度并匹配最近的色板颜色。仅支持缩小，透明像素也会覆盖目标矩形。
+- `analyze_frames.foot_slide` 检查脚部图层在 `groundY` 行的连续接地位置。指定有符号行进量 `travelX` 与像素容差 `tolerance`。腾空、跳帧会中断比较，无可比较帧对时返回 `unknown`。结果受轮廓变化影响，需结合时间轴判断。
+- 用 `preview.directions`，传 `prefix="walk"` 和 `directions=4` 或 8，从北向顺时针查看各标签首帧。空缺方向需手绘。核对非对称装备后，用 `edit_animation.directions` 加 `generate=["west"]` 从 `walk_east` 镜像生成西向。已有标签不会覆盖。
+- 用 `preview.propagate` 传修改前帧 `baseFrame`、修改后帧 `sourceFrame`、修改后帧的矩形 `rect`、透明 RGB 图层 `layer`、锚点名 `anchor` 和目标 `frames`。对照每帧修改前后预览，选定目标后调用 `edit_animation.propagate`。跳过关联画格和无法对齐的帧，仅改动仍匹配原图的像素。Live 建议同时传入修订标识。
+- `export_assets.pack` 的 `file` 必须指向新目录。主素材使用指定后端，最多 31 个 `additionalFiles` 通过 Batch 读取磁盘内容。`engine` 可选 `generic`、`godot` 或 `unity`。`manifest.json` 引用 PNG 和元数据，片段格子从 0 计数，时间单位为毫秒，轴点按左上角原点归一化。可传每帧都有的 `pivotAnchor`。重复次数为 0 时循环，正数导出单次播放片段，有限次重复由游戏调度。
+
+Godot 4 将目录放入项目，打开场景，在 AnimationPlayer 选择片段。Unity 6 将目录放入 Assets，审核随包附带的导入器文本后，复制一份到 `Assets/Editor/AsepritePackImporter.cs`。选中清单，执行 **Assets → Import Aseprite Pack**。导入器转换为左下角原点，在新的 Generated 目录写入精灵和片段。再次导入需使用新目录。

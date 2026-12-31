@@ -85,3 +85,28 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 构建 release 二进制后，用专用空编辑器依次执行 `python3 -B tests/incremental.py --stress --live` 和 `python3 -B tests/review.py --stress --live`。纯无头测试可省略 --live。前者将每次重建的图像与全新完整 PNG 对比。后者使用临时原生文件和不支持表单的客户端，检查 initialize 和 server/discover 两种入口、同一审阅编号并发写回、旧编号失效、断连、放弃、另存、冲突及 Live 未保存内容隔离。通过 mcp-lazy 验收时，给 review.py 传入 `--server 路径 --lazy` 测试其 initialize 入口。
 
 使用专用空白编辑器运行 `python3 -B tests/workflows.py --live --stress`，每种后端执行 100 轮编辑、重放、状态查询和风格校验。省略 `--live` 仅测 Batch 和 Session。
+
+## 素材验收
+
+使用空闲的独立编辑器执行 `python3 -B tests/assets.py --live --stress --godot godot`。有授权的 Unity 6 编辑器可追加 `--unity /path/to/Unity`。两个引擎都使用临时项目。Godot 推进实际播放并逐帧核对，Unity 导入并采样精灵曲线。省略某个引擎只检查其生成文件。
+
+执行 `python3 -B tests/profiles.py` 检查工具与技能筛选。追加 `--lazy /path/to/mcp-lazy` 检查切换配置后的工具列表缓存。可用 tiktoken 0.12.0 追加 `--tokens`，按 o200k_base 统计紧凑输入 Schema。
+
+| 工具集 | 工具数 | 技能数 | 输入 Token |
+|---|---:|---:|---:|
+| `all` | 42 | 6 | 34,526 |
+| `animation` | 22 | 3 | 18,748 |
+| `base` | 13 | 2 | 6,427 |
+| `drawing` | 24 | 4 | 21,954 |
+| `drawing,animation,export` | 31 | 6 | 29,344 |
+| `export` | 16 | 3 | 8,926 |
+
+统计仅包含输入 Schema。客户端可能按需加载工具，或加入自己的提示词。测试将四次调用合并为一次事务，编辑调用减少 75%，对比像素、时长和属性。步数上限仍为 64。
+
+原有 27 个批量操作
+
+`edit_layers.add`, `edit_layers.update`, `edit_frames.add`, `edit_frames.set_duration`, `draw.pixels`, `draw.shapes`, `draw.text`, `remove_content.clear_pixels`, `edit_colors.replace`, `edit_cels.update`, `edit_cels.copy`, `remove_content.cel`, `edit_tags_and_slices.add_tag`, `edit_tags_and_slices.update_tag`, `edit_tags_and_slices.delete_tag`, `edit_tags_and_slices.add_slice`, `edit_tags_and_slices.update_slice`, `edit_tags_and_slices.delete_slice`, `inspect_metadata.anchors`, `edit_animation_tracks.anchors`, `edit_animation.tween`, `edit_animation.mirror`, `edit_selection.transform`, `edit_colors.remap`, `edit_colors.outline`, `inspect_metadata.events`, `edit_animation_tracks.events`
+
+新增 4 个操作
+
+`edit_frames.move`, `edit_animation.repair`, `edit_metadata.properties`, `inspect_metadata.properties`

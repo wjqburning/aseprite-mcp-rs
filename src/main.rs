@@ -154,6 +154,80 @@ impl Catalog {
         }
         Ok(Self { tools, handlers })
     }
+    // Profiles narrow discovery and dispatch together. They are not a sandbox.
+    fn select(&mut self, profile: &str) -> Result<Vec<String>> {
+        let groups = profile.split(',').map(str::trim).collect::<Vec<_>>();
+        let mut enabled = vec![
+            "get_status",
+            "prepare_editor",
+            "inspect_editor",
+            "create_sprite",
+            "open_sprite",
+            "close_sprite",
+            "save_sprite",
+            "undo_redo",
+            "inspect_sprite",
+            "inspect_metadata",
+            "manage_snapshots",
+            "analyze_frames",
+            "preview",
+        ];
+        for group in groups {
+            match group {
+                "all" if profile == "all" => return Ok(Vec::new()),
+                "base" => (),
+                "drawing" => enabled.extend([
+                    "apply_batch",
+                    "draw",
+                    "edit_canvas",
+                    "edit_layers",
+                    "edit_cels",
+                    "edit_colors",
+                    "set_selection",
+                    "edit_selection",
+                    "edit_palette",
+                    "remove_content",
+                    "edit_metadata",
+                ]),
+                "animation" => enabled.extend([
+                    "apply_batch",
+                    "edit_frames",
+                    "edit_cels",
+                    "edit_animation",
+                    "edit_animation_tracks",
+                    "edit_tags_and_slices",
+                    "edit_layers",
+                    "draw",
+                    "preview_scene",
+                ]),
+                "export" => enabled.extend(["export_assets", "export_paper2d", "preview_scene"]),
+                _ => anyhow::bail!(
+                    "Invalid --tools profile: {profile}. Use all or a comma-separated selection of base,drawing,animation,export"
+                ),
+            }
+        }
+        let mut hidden = Vec::new();
+        self.tools.retain_mut(|tool| {
+            if !enabled.contains(&tool.name.as_ref()) {
+                hidden.push(tool.name.to_string());
+                return false;
+            }
+            if tool.name == "apply_batch" {
+                let schema = Arc::make_mut(&mut tool.input_schema);
+                schema["properties"]["operations"]["items"]["properties"]["tool"]["enum"]
+                    .as_array_mut()
+                    .expect("batch allowlist")
+                    .retain(|v| {
+                        v.as_str()
+                            .and_then(|k| k.split_once('.'))
+                            .is_some_and(|(name, _)| enabled.contains(&name))
+                    });
+            }
+            true
+        });
+        Ok(hidden)
+    }
+
     fn variants(tool: &Tool) -> Option<&[Value]> {
         tool.input_schema["properties"]["operation"]["anyOf"]
             .as_array()
@@ -417,6 +491,19 @@ fn main() -> Result<()> {
     result
 }
 async fn run() -> Result<()> {
+    let mut catalog = Catalog::new()?;
+    // Put the selection in argv: lazy launchers may cache tools/list by command
+    // and arguments but not include the inherited environment in that key.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let profile = match args.as_slice() {
+        [] => "all",
+        [flag, value] if flag == "--tools" => {
+            value.to_str().context("invalid tool profile encoding")?
+        }
+        _ => anyhow::bail!("Usage: aseprite-mcp-rs [--tools all|base|drawing,animation,export]"),
+    };
+    let hidden = catalog.select(profile)?;
+    let skills = skills::Skills::new(&hidden)?;
     let editor = Arc::new(Mutex::new(Editor::new().await?));
     let idle = editor.clone();
     let requests = Arc::new(Mutex::new(requests::Ledger::default()));
@@ -434,8 +521,8 @@ async fn run() -> Result<()> {
         }
     });
     let server = Server {
-        catalog: Catalog::new()?,
-        skills: skills::Skills::new()?,
+        catalog,
+        skills,
         editor: editor.clone(),
         requests: requests.clone(),
     };

@@ -85,3 +85,28 @@ After a release build, run `python3 tests/batch_process.py` to simulate stalled 
 After a release build run `python3 -B tests/incremental.py --stress --live` and `python3 -B tests/review.py --stress --live` sequentially with an empty dedicated editor. Omit --live for headless checks. The former reconstructs each response against a fresh full PNG. The latter uses disposable files and clients without forms to test both initialize and server/discover, paired concurrent saves using one review ID, stale IDs, disconnection, discard, Save As, conflicts and unsaved Live work. For an mcp-lazy launcher pass `--server PATH --lazy` to review.py to exercise its initialize route.
 
 Run `python3 -B tests/workflows.py --live --stress` with an empty dedicated editor for 100 edit, replay, status and style cycles per backend. Omit `--live` for Batch and Session.
+
+## Asset acceptance
+
+Run `python3 -B tests/assets.py --live --stress --godot godot` with a dedicated idle editor. Add `--unity /path/to/Unity` for a licensed Unity 6 Editor. Both engine checks use temporary projects. The Godot test advances playback and checks every frame. Unity imports and samples the sprite curves. Omitting an engine only checks its generated files.
+
+Run `python3 -B tests/profiles.py` to check tool and skill selection. Use `--lazy /path/to/mcp-lazy` to switch profiles and check cached catalogs. Add `--tokens` with tiktoken 0.12.0 for compact input schemas measured in o200k_base.
+
+| Profile | Tools | Skills | Input tokens |
+|---|---:|---:|---:|
+| `all` | 42 | 6 | 34,526 |
+| `animation` | 22 | 3 | 18,748 |
+| `base` | 13 | 2 | 6,427 |
+| `drawing` | 24 | 4 | 21,954 |
+| `drawing,animation,export` | 31 | 6 | 29,344 |
+| `export` | 16 | 3 | 8,926 |
+
+These counts cover input schemas only. A client may defer loading tools or add its own prompt. The test compares four separate operations with one 4-step transaction (75% fewer edit calls), checking pixels, timings and properties. The 64-step limit is unchanged.
+
+Original 27 batch operations
+
+`edit_layers.add`, `edit_layers.update`, `edit_frames.add`, `edit_frames.set_duration`, `draw.pixels`, `draw.shapes`, `draw.text`, `remove_content.clear_pixels`, `edit_colors.replace`, `edit_cels.update`, `edit_cels.copy`, `remove_content.cel`, `edit_tags_and_slices.add_tag`, `edit_tags_and_slices.update_tag`, `edit_tags_and_slices.delete_tag`, `edit_tags_and_slices.add_slice`, `edit_tags_and_slices.update_slice`, `edit_tags_and_slices.delete_slice`, `inspect_metadata.anchors`, `edit_animation_tracks.anchors`, `edit_animation.tween`, `edit_animation.mirror`, `edit_selection.transform`, `edit_colors.remap`, `edit_colors.outline`, `inspect_metadata.events`, `edit_animation_tracks.events`
+
+Four additional operations
+
+`edit_frames.move`, `edit_animation.repair`, `edit_metadata.properties`, `inspect_metadata.properties`

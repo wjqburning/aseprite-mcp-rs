@@ -3,7 +3,10 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // Embed the same version in the Lua sent to Batch, Session and Live.
     println!("cargo:rerun-if-changed=lua/runtime.lua");
-    let runtime = fs::read_to_string("lua/runtime.lua").unwrap();
+    println!("cargo:rerun-if-changed=lua/workflows.lua");
+    let runtime = fs::read_to_string("lua/runtime.lua")
+        .unwrap()
+        .replace("-- @ASSET_WORKFLOWS@", include_str!("lua/workflows.lua"));
     let (before, after) = runtime.split_once("@CARGO_PKG_VERSION@").unwrap();
     let version = env!("CARGO_PKG_VERSION");
     fs::write(out.join("runtime.lua"), format!("{before}{version}{after}")).unwrap();

@@ -26,9 +26,16 @@ const DOCUMENTS: &[(&str, &str)] = &[
 pub struct Skills(Vec<Skill>);
 
 impl Skills {
-    pub fn new() -> Result<Self> {
+    pub fn new(hidden: &[String]) -> Result<Self> {
         let mut entries = Vec::with_capacity(DOCUMENTS.len());
         for &(name, text) in DOCUMENTS {
+            // Hide a workflow if its instructions or examples reference a missing tool.
+            if text
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|word| hidden.iter().any(|name| name == word))
+            {
+                continue;
+            }
             let (yaml, body) = text
                 .strip_prefix("---\n")
                 .and_then(|s| s.split_once("\n---\n"))
@@ -62,7 +69,14 @@ impl Skills {
     }
 
     fn documents(&self) -> impl Iterator<Item = (&Skill, &'static str)> {
-        self.0.iter().zip(DOCUMENTS.iter().map(|(_, text)| *text))
+        self.0.iter().map(|skill| {
+            let text = DOCUMENTS
+                .iter()
+                .find(|(name, _)| *name == skill.name())
+                .expect("known embedded skill")
+                .1;
+            (skill, text)
+        })
     }
 
     pub fn resources(&self) -> ListResourcesResult {

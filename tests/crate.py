@@ -36,7 +36,7 @@ class CrateTests(unittest.TestCase):
         with tarfile.open(str(self.source) + ".crate", "r:gz") as archive:
             files = {m.name.split("/", 1)[1] for m in archive if m.isfile()}
             for path in ("LICENSE", "data/api/LICENSE.txt", "Cargo.lock", "Cargo.toml.orig",
-                         "tools.json", "README.md", "README.zh-CN.md", "tests/fixtures/editor.rs"):
+                         "tools.json", "engines/AsepritePackImporter.cs", "README.md", "README.zh-CN.md", "tests/fixtures/editor.rs"):
                 original = "Cargo.toml" if path == "Cargo.toml.orig" else path
                 self.assertEqual(archive.extractfile(f"{self.source.name}/{path}").read(),
                                  (ROOT / original).read_bytes(), path)

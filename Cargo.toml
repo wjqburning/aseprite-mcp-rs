@@ -11,7 +11,7 @@ categories = ["graphics", "game-development", "command-line-utilities"]
 license = "MIT"
 include = [
     "/Cargo.lock", "/build.rs", "/src/**/*.rs", "/tests/fixtures/editor.rs",
-    "/tools.json", "/skills/*/SKILL.md", "/lua/*.lua",
+    "/tools.json", "/engines/AsepritePackImporter.cs", "/skills/*/SKILL.md", "/lua/*.lua",
     "/extension/package.json", "/extension/plugin.lua",
     "/data/*.json", "/data/api/**/*.md", "/data/api/LICENSE.txt",
     "/LICENSE", "/README.md", "/README.zh-CN.md",

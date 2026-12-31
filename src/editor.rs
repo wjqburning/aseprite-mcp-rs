@@ -267,6 +267,7 @@ impl Editor {
                     | "export_sprite_sheet"
                     | "save_palette"
                     | "save_style"
+                    | "export_pack"
                     | "preview_animation"
                     | "export_unreal"
                     | "snapshot"
@@ -354,6 +355,17 @@ impl Editor {
                 {
                     self.paths(&mut op["args"]);
                 }
+            }
+            "export_pack" => {
+                if let Some(files) = a["additionalFiles"].as_array_mut() {
+                    for file in files {
+                        *file = json!(self.work.join(file.as_str().context("invalid asset path")?));
+                    }
+                }
+                return self.export_pack(mode, &a).await;
+            }
+            "preview_directions" | "preview_patch" => {
+                return self.preview(name, mode, a, None).await;
             }
             "save_style" => return style::save(self, mode, &a).await,
             "snapshot" => return self.snapshot(mode, a).await,

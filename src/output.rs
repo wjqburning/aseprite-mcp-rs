@@ -1,3 +1,4 @@
+mod pack;
 use super::*;
 use frames::{Point, Sequence};
 use serde::Deserialize;
@@ -101,6 +102,24 @@ impl Editor {
         }
         Ok(text(meta))
     }
+    async fn render_atlas(
+        &self,
+        mode: &str,
+        a: &Value,
+        out: &Path,
+    ) -> Result<(Tracks, Sequence, (u32, u32))> {
+        let mut req = json!({"atlas":true,"out":out});
+        for k in ["sprite", "columns", "tag"] {
+            if let Some(v) = a.get(k) {
+                req[k] = v.clone()
+            }
+        }
+        let mut result = self.invoke("inspect_frames", mode, &req, true).await?["result"].take();
+        let tracks: Tracks = serde_json::from_value(result["tracks"].take())?;
+        let seq: Sequence = serde_json::from_value(result)?;
+        let size = seq.check(out)?;
+        Ok((tracks, seq, size))
+    }
     pub async fn export_unreal(&self, mode: &str, a: &Value) -> Result<Reply> {
         let file = Path::new(a["file"].as_str().context("missing atlas file")?);
         ensure!(
@@ -118,16 +137,7 @@ impl Editor {
         let dir = stage_for(file)?;
         let out = dir.path().join("atlas.png");
         let data = dir.path().join("atlas.json");
-        let mut req = json!({"atlas":true,"out":out});
-        for k in ["sprite", "columns", "tag"] {
-            if let Some(v) = a.get(k) {
-                req[k] = v.clone()
-            }
-        }
-        let mut result = self.invoke("inspect_frames", mode, &req, true).await?["result"].take();
-        let tracks: Tracks = serde_json::from_value(result["tracks"].take())?;
-        let seq: Sequence = serde_json::from_value(result)?;
-        let size = seq.check(&out)?;
+        let (tracks, seq, size) = self.render_atlas(mode, a, &out).await?;
         let mut summary = json!({"file":file,"descriptor":desc,"frameCount":seq.frames.len(),"eventCount":tracks.events.len(),"anchorCount":tracks.anchors.len(),"clipCount":tracks.clips.len().max(1)});
         let mut doc = tracks.descriptor(&seq, file, a, size)?;
         fs::write(&data, serde_json::to_vec_pretty(&doc)?)?;

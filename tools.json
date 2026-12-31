@@ -3548,7 +3548,7 @@
   {
     "name": "draw",
     "title": "Draw",
-    "description": "Draw on a sprite layer and frame. Set operation.kind to pixels for exact replacements, stroke for native tools, shapes for geometry, text for lettering or image to place a file. Use edit_cels to reposition a cel and edit_tiles to place tiles. Batch writes the source file unless save=false. Live and session edits stay in memory until saved with save_sprite. Pixels return a drawn count. If feedback.ok is false, inspect feedback.errors instead of repeating the edit.",
+    "description": "Draw on a sprite layer and frame. Set operation.kind to pixels for exact replacements, stroke for native tools, shapes for geometry, text for lettering or image to place a file. Use edit_cels to reposition a cel and edit_tiles to place tiles. Batch writes the source file unless save=false. Live and session edits stay in memory until saved with save_sprite. Pixels return a drawn count. If feedback.ok is false, inspect feedback.errors instead of repeating the edit. Use reference for indexed-color reference conversion on an RGB layer.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3580,6 +3580,96 @@
         "operation": {
           "type": "object",
           "anyOf": [
+            {
+              "description": "Pixelate a reference image onto an RGB cel. Remove only edge-connected background before averaging, threshold alpha (default 128), then choose nearest palette RGB. Replaces the output rectangle including transparent pixels.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "reference"
+                  ]
+                },
+                "file": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "layer": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  ]
+                },
+                "frame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "x": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "y": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "width": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                },
+                "height": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                },
+                "palette": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^#[0-9a-fA-F]{6}$"
+                  },
+                  "minItems": 1,
+                  "maxItems": 256,
+                  "uniqueItems": true
+                },
+                "background": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}$"
+                },
+                "tolerance": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "alphaThreshold": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 255
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "file",
+                "layer",
+                "frame",
+                "width",
+                "height",
+                "palette"
+              ],
+              "x-handler": "draw_reference"
+            },
             {
               "description": "Set exact pixels in one undo step. Supply pixels or rows with a legend. Out-of-canvas pixels are skipped.",
               "type": "object",
@@ -7097,7 +7187,11 @@
                   "edit_colors.remap",
                   "edit_colors.outline",
                   "inspect_metadata.events",
-                  "edit_animation_tracks.events"
+                  "edit_animation_tracks.events",
+                  "edit_frames.move",
+                  "edit_animation.repair",
+                  "edit_metadata.properties",
+                  "inspect_metadata.properties"
                 ]
               },
               "args": {
@@ -7135,7 +7229,7 @@
   {
     "name": "analyze_frames",
     "title": "Analyze frames",
-    "description": "Measure a frame, compare a pair, validate a sequence or extract frequent colors. Returns statistics and, for comparisons, a PNG difference mask. Does not edit artwork.",
+    "description": "Measure a frame, compare a pair, validate a sequence or extract frequent colors. Returns statistics and, for comparisons, a PNG difference mask. Does not edit artwork. Use foot_slide for contact checks.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7163,6 +7257,65 @@
         "operation": {
           "type": "object",
           "anyOf": [
+            {
+              "description": "Compare consecutive ground contacts of a named foot layer. groundY is a zero-based row. travelX is signed expected pixel displacement per frame. Airborne frames break the chain.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "foot_slide"
+                  ]
+                },
+                "layer": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  ]
+                },
+                "groundY": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "travelX": {
+                  "type": "integer",
+                  "minimum": -65535,
+                  "maximum": 65535
+                },
+                "tolerance": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "frames": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "layer",
+                "groundY"
+              ],
+              "x-handler": "foot_slide"
+            },
             {
               "description": "Check visible pixels in all frames, one tag or selected frames against a saved JSON profile. Return per-frame violations without changing the sprite.",
               "type": "object",
@@ -7370,7 +7523,7 @@
   {
     "name": "preview",
     "title": "Preview",
-    "description": "Show frames as a PNG grid or an inline looping GIF with timing. Use preview_scene for multi-sprite scenes and export_assets to save files.",
+    "description": "Show frames as a PNG grid or an inline looping GIF with timing. Use preview_scene for multi-sprite scenes and export_assets to save files. Inspect directions and propagate changes before editing.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7398,6 +7551,132 @@
         "operation": {
           "type": "object",
           "anyOf": [
+            {
+              "description": "Preview the patch between baseFrame and sourceFrame to selected frames on one layer. The rectangle is in source canvas coordinates. Align via a named anchor. Skip missing anchors, linked cels and pixels diverging from the base.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "propagate"
+                  ]
+                },
+                "layer": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  ]
+                },
+                "rect": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 65535
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 65535
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ]
+                },
+                "anchor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "baseFrame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "sourceFrame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "frames": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "layer",
+                "rect",
+                "anchor",
+                "baseFrame",
+                "sourceFrame",
+                "frames"
+              ],
+              "x-handler": "preview_patch"
+            },
+            {
+              "description": "Show the first pose of each direction and which tags need hand drawing. Use tag names prefix_east, prefix_north_east and so on.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "directions"
+                  ]
+                },
+                "prefix": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "directions": {
+                  "type": "integer",
+                  "enum": [
+                    4,
+                    8
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "prefix",
+                "directions"
+              ],
+              "x-handler": "preview_directions"
+            },
             {
               "description": "Renders frames as an image you can look at (nearest-neighbor upscaled, transparency shown as a checkerboard). Multiple frames are laid out in a grid in frame order. Use this after edits to check the result.",
               "type": "object",
@@ -7562,7 +7841,7 @@
   {
     "name": "edit_animation",
     "title": "Edit animation",
-    "description": "Tween between existing keyframes or mirror a sequence. To preserve the original when mirroring a tag, set newTag. For timing use edit_frames.",
+    "description": "Tween between existing keyframes or mirror a sequence. To preserve the original when mirroring a tag, set newTag. For timing use edit_frames. Also supports timing repair, direction generation and local patch propagation.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7594,6 +7873,150 @@
         "operation": {
           "type": "object",
           "anyOf": [
+            {
+              "description": "Apply the patch between baseFrame and sourceFrame to selected frames on one layer. The rectangle is in source canvas coordinates. Align via a named anchor. Skip missing anchors, linked cels and pixels diverging from the base.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "propagate"
+                  ]
+                },
+                "layer": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  ]
+                },
+                "rect": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 65535
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 65535
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ]
+                },
+                "anchor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "baseFrame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "sourceFrame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "frames": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "layer",
+                "rect",
+                "anchor",
+                "baseFrame",
+                "sourceFrame",
+                "frames"
+              ],
+              "x-handler": "apply_patch"
+            },
+            {
+              "description": "Append selected missing left/right mirrors, preserving hand-drawn tags and tracks. Preview with preview.directions first. Use tag names prefix_east, prefix_north_east and so on.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "directions"
+                  ]
+                },
+                "prefix": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "directions": {
+                  "type": "integer",
+                  "enum": [
+                    4,
+                    8
+                  ]
+                },
+                "generate": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "east",
+                      "west",
+                      "north_east",
+                      "north_west",
+                      "south_east",
+                      "south_west"
+                    ]
+                  },
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "uniqueItems": true
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "prefix",
+                "directions",
+                "generate"
+              ],
+              "x-handler": "make_directions"
+            },
             {
               "description": "Apply selected duration changes from analyze_frames.validate repairPlan in one transaction. Reject stale timings and duplicate frame numbers. Never delete frames.",
               "type": "object",
@@ -7762,7 +8185,7 @@
   {
     "name": "export_assets",
     "title": "Export assets",
-    "description": "Write a sprite, animation, palette, selection, clipboard image or sheet to disk. Use paths distinct from the source and open documents, including numbered files. GIF requires a new file. Other exports can replace existing outputs. For inline renders use preview. For Paper2D use export_paper2d. Session excludes clipboard_image.",
+    "description": "Write a sprite, animation, palette, selection, clipboard image or sheet to disk. Use paths distinct from the source and open documents, including numbered files. GIF requires a new file. Other exports can replace existing outputs. For inline renders use preview. For Paper2D use export_paper2d. Session excludes clipboard_image. Use pack for multi-sprite engine delivery.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7790,6 +8213,77 @@
         "operation": {
           "type": "object",
           "anyOf": [
+            {
+              "description": "Publish a new game asset directory with PNG atlases, JSON descriptors and manifest.json. Top-level sprite is the primary asset. Extra disk paths use Batch. Select generic (default), Godot 4 or Unity.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "pack"
+                  ]
+                },
+                "file": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "additionalFiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 1,
+                  "maxItems": 31,
+                  "uniqueItems": true
+                },
+                "engine": {
+                  "type": "string",
+                  "enum": [
+                    "generic",
+                    "godot",
+                    "unity"
+                  ]
+                },
+                "columns": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 512,
+                  "description": "Default 8 or the frame count if smaller."
+                },
+                "pivot": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "y": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "description": "Fixed pivot in canvas pixels, top-left origin. Default center."
+                },
+                "pivotAnchor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Use this named anchor as pivot on every exported frame. Cannot combine with pivot."
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "file"
+              ],
+              "x-handler": "export_pack"
+            },
             {
               "description": "Create a new JSON style profile from explicit rules. Does not render or change a sprite. Existing files are never replaced.",
               "type": "object",

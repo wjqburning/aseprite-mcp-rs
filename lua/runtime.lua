@@ -2230,7 +2230,7 @@ handler("repair_animation", true, function(a)
         spr.frames[fix.frame].duration = fix.durationMs / 1000
       end
     end)
-  else
+  elseif MCP.ctx.args == a then
     MCP.ctx.touched[spr] = nil
   end
   return { applied = #changes }
@@ -3530,6 +3530,8 @@ handler("mirror_animation", true, function(a)
   for i, n in ipairs(list) do frames[i] = target[n] end
   return {frames=frames, tag=a.newTag or a.tag, mirroredCels=#plan}
 end)
+
+-- @ASSET_WORKFLOWS@
 
 -- Inverse sampling avoids gaps when enlarging a selection. Coordinates are
 -- pixel centers in canvas space, with clockwise angles on the Y-down axis.

@@ -69,7 +69,8 @@ class Client:
         settings = {**os.environ, "ASEPRITE_MCP_PORT": port, **(env or {})}
         self.batch_limit = int(settings.get("ASEPRITE_MCP_BATCH_TIMEOUT_MS", TIMEOUTS["batch_ms"])) / 1000
         self.live_limit = int(settings.get("ASEPRITE_MCP_LIVE_TIMEOUT_MS", TIMEOUTS["live_ms"])) / 1000
-        self.p = subprocess.Popen([binary], cwd=folder, stdin=subprocess.PIPE,
+        command = binary if isinstance(binary, list) else [binary]
+        self.p = subprocess.Popen(command, cwd=folder, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, bufsize=0, env=settings)
         self.idx = 0
         self.pending = bytearray()
@@ -174,7 +175,7 @@ class Client:
                 return
             assert len(chunks) == 2 and chunks[0]["mimeType"] == "image/png"
             assert base64.b64decode(chunks[0]["data"]).startswith(b"\x89PNG\r\n\x1a\n")
-        if kind in ("png", "compare", "preview_scene"):
+        if kind in ("png", "compare", "preview_scene") or (tool=="preview" and kind in ("directions", "propagate")):
             check_png(value, fields)
         if tool == "read_clipboard":
             value.pop("text", None)
@@ -2041,6 +2042,8 @@ def main():
                 assert (install / file).read_bytes() == (ROOT / "extension" / file).read_bytes()
             from workflows import check as check_workflows
             check_workflows(c, root, "batch")
+            from assets import check as check_assets
+            check_assets(c, root, "batch")
             batch_checks(c, root)
             integrity_checks(c, root, binary)
             batch_export_checks(c, root)
@@ -2089,8 +2092,8 @@ def main():
                 if "operation" not in schema["properties"]:
                     routes[t["name"]] = schema.get("x-handler", t["name"])
             handlers = {routes[key] for key in operations}
-            assert len(handlers) == 92 and handlers == set(routes.values()), sorted(set(routes.values()) - handlers)
-            print("Verified 92 distinct operations and two safe rejection paths")
+            assert len(handlers) == 99 and handlers == set(routes.values()), sorted(set(routes.values()) - handlers)
+            print("Verified 99 distinct operations and two safe rejection paths")
         print("Verified", len(passed), "distinct tools:", ", ".join(sorted(passed)))
 
 
