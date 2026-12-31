@@ -19,9 +19,20 @@ Aseprite MCP RS 是用 Rust 编写的本地 [MCP](https://modelcontextprotocol.i
 
 ## 快速上手
 
-1. **单独安装 Aseprite**。下载、校验并解压[对应平台的包](docs/clients.zh-CN.md#平台支持)，支持 macOS（Apple 芯片和 Intel）、Windows x64 和 Linux x64。可执行文件内置 42 个工具和 6 个技能。
-2. 按[客户端配置指南](docs/clients.zh-CN.md)设置 stdio，指向解压后的可执行文件。只连接可信客户端，服务可以执行 Lua 和编辑器命令、读写文件及访问剪贴板。
-3. 调用 `get_status`，检查 `batch.version`。找不到 Aseprite 时，请设置 [`ASEPRITE_PATH`](docs/guide.zh-CN.md#环境变量)。
+**请先单独安装 [Aseprite](https://www.aseprite.org/)**，再任选一种方式安装本地 MCP 服务。每种方式都包含 42 个工具和 6 个技能。
+
+| 安装方式 | 操作 |
+| --- | --- |
+| [Homebrew](https://github.com/wjqburning/homebrew-tap) · Apple 芯片和 Intel Mac | `brew install wjqburning/tap/aseprite-mcp-rs` |
+| [crates.io](https://crates.io/crates/aseprite-mcp-rs) · 已安装稳定版 Rust 和 Cargo | `cargo install --locked aseprite-mcp-rs`，Windows 还需 [MSVC 工具链](docs/clients.zh-CN.md#windows-x64)。 |
+| [官方 MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest) · 支持二进制 MCPB 的客户端 | 搜索 `io.github.wjqburning/aseprite-mcp-rs`。若客户端允许安装未签名的扩展，可选择 `.mcpb` 包。 |
+| [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · macOS、Windows x64 和 Linux x64 | 下载对应平台的预编译包，[校验后解压](docs/clients.zh-CN.md#平台支持)。 |
+
+按[客户端配置指南](docs/clients.zh-CN.md)将 stdio 启动命令设为服务端可执行文件的绝对路径。已加入 PATH 的程序可用 `command -v aseprite-mcp-rs`（macOS 或 Linux）或 `(Get-Command aseprite-mcp-rs).Source`（PowerShell）定位。若客户端安装 MCPB 时已自动注册，跳过手动配置。
+
+调用 `get_status`，查看 `batch.version` 中的 Aseprite 版本。找不到编辑器时，设置 [`ASEPRITE_PATH`](docs/guide.zh-CN.md#环境变量)。服务可执行 Lua 和编辑器命令、读写文件及访问剪贴板，请只连接可信客户端。
+
+[分步安装指南](https://wjqburning.github.io/aseprite-mcp-rs/zh/headless/) · `mcp-name: io.github.wjqburning/aseprite-mcp-rs`
 
 ## 试一试
 
@@ -43,29 +54,6 @@ Aseprite MCP RS 是用 Rust 编写的本地 [MCP](https://modelcontextprotocol.i
 在 Apple M5 Pro 上逐帧预览上方动画，Session 耗时中位数为 130.6 毫秒，Batch 为 1,860 毫秒。[查看六轮实测](docs/benchmark.zh-CN.md)
 
 要实时编辑，调用 `prepare_editor` 并传入 `{"operation":{"kind":"launch"}}`。它会按需安装桥接扩展并启动 Aseprite。再调用 `get_status`，确认 `live.connected` 为 `true`。
-
-## 在 macOS 上用 Homebrew 安装
-
-```sh
-brew install wjqburning/tap/aseprite-mcp-rs
-echo "$(brew --prefix)/bin/aseprite-mcp-rs"
-```
-
-支持 Apple 芯片和 Intel Mac。将第二条命令输出的路径用作客户端的 stdio 命令。Aseprite 需单独安装。 [Homebrew Tap](https://github.com/wjqburning/homebrew-tap) · [官方 MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest)
-
-## 使用 Cargo 安装
-
-使用稳定版 Rust 和 Cargo。Windows 还需 [MSVC 工具链](docs/clients.zh-CN.md#windows-x64)。Aseprite 需单独安装。
-
-已在 crates.io 发布的版本可用以下命令安装。如果还找不到这个包，请使用 [GitHub 预编译包](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest)或从源码构建。
-
-```sh
-cargo install --locked aseprite-mcp-rs
-```
-
-将客户端的 stdio 命令设为 `aseprite-mcp-rs` 或 Cargo 输出的完整路径。默认安装目录为 `~/.cargo/bin`，Windows 下为 `%USERPROFILE%\.cargo\bin`。
-
-MCP Registry 标识为 `mcp-name: io.github.wjqburning/aseprite-mcp-rs`。
 
 ## 从源码构建
 

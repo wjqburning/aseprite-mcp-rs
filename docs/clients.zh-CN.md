@@ -2,6 +2,8 @@
 
 [首页](../README.zh-CN.md) · [编辑指南](guide.zh-CN.md) · [English](clients.md)
 
+可通过 [Homebrew、crates.io 或 MCP Registry](https://wjqburning.github.io/aseprite-mcp-rs/zh/headless/) 安装，也可以按下文下载预编译包。若客户端已通过 MCPB 注册服务，请直接[验证连接](#验证连接)，避免重复注册。
+
 ## 平台支持
 
 | 平台 | 压缩包目标名称 | 验证范围 |
@@ -18,7 +20,7 @@ archive=aseprite-mcp-rs-vX.Y.Z-aarch64-apple-darwin.tar.gz
 shasum -a 256 -c "$archive.sha256" && tar -xzf "$archive"
 ```
 
-将解压后的目录放在固定位置。把下文的 `/absolute/path/to/aseprite-mcp-rs` 替换为包内**可执行文件**的绝对路径。自行编译时使用 `target/release/aseprite-mcp-rs` 的绝对路径。每个客户端只配置一次，合并条目时保留原有服务。
+将解压后的目录放在固定位置。把下文的 `/absolute/path/to/aseprite-mcp-rs` 替换为已安装的**服务端可执行文件**的绝对路径。自行编译时使用 `target/release/aseprite-mcp-rs` 的绝对路径。每个客户端只配置一次，合并条目时保留原有服务。
 
 ## Windows x64
 

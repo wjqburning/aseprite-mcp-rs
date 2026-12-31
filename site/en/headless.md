@@ -1,12 +1,48 @@
-# Headless pixel art editing for AI agents
+# Install Aseprite MCP RS and edit headlessly
 
-Aseprite MCP RS lets an AI agent draw on a persistent Aseprite canvas without opening a window. Session keeps the selection and undo history across calls and supports 29 of the 42 tools in v0.9.0.
+Choose Homebrew, crates.io, the MCP Registry or a GitHub archive. Then connect your client and draw a pixel without opening the Aseprite window.
 
-## What to install
+## Choose one installation method
 
-1. Install [Aseprite](https://www.aseprite.org/) separately. The server runs the actual editor in the background. Session needs no Live bridge.
-2. From [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest), download the archive for your platform and its matching `.sha256` file. [Verify the archive](https://github.com/wjqburning/aseprite-mcp-rs/blob/main/docs/clients.md#platforms), extract it and keep the folder in a stable location.
-3. Connect [Codex](../codex/) or [Claude Code](../claude-code/) over stdio. Call `get_status` and check `batch.version`. Only connect trusted clients. The server can run commands, read and write files, and access the clipboard.
+Install [Aseprite](https://www.aseprite.org/) separately. The MCP server runs the editor on your computer. All four options include the same 42 tools and six skills.
+
+### Homebrew on macOS
+
+The [Homebrew tap](https://github.com/wjqburning/homebrew-tap) selects the GitHub release for Apple Silicon or Intel. The last command prints the path to use in your client.
+
+```sh
+brew install wjqburning/tap/aseprite-mcp-rs
+brew test wjqburning/tap/aseprite-mcp-rs
+echo "$(brew --prefix)/bin/aseprite-mcp-rs"
+```
+
+To upgrade, run `brew update` and then `brew upgrade wjqburning/tap/aseprite-mcp-rs`.
+
+### Cargo from crates.io
+
+With stable Rust and Cargo, build the [published crate](https://crates.io/crates/aseprite-mcp-rs) locally. Windows also requires the [MSVC build tools](https://github.com/wjqburning/aseprite-mcp-rs/blob/main/docs/clients.md#windows-x64).
+
+```sh
+cargo install --locked aseprite-mcp-rs
+```
+
+Use the path Cargo prints. The default is `~/.cargo/bin/aseprite-mcp-rs` on macOS and Linux or `%USERPROFILE%\.cargo\bin\aseprite-mcp-rs.exe` on Windows. Expand it to an absolute path in your client.
+
+### MCP Registry and MCPB
+
+Search for `io.github.wjqburning/aseprite-mcp-rs` in a client that supports the [official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest). The entry describes a local stdio server and links to an unsigned binary bundle. Clients that support local MCPB imports can also open the `.mcpb` from [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest). Verify its SHA-256 against the matching `.sha256` file before importing.
+
+If your client requires signed bundles or cannot select the platform executable, use a native archive. If it already registered the bundle, skip manual configuration.
+
+### Native archives from GitHub
+
+Download the archive and matching `.sha256` file for macOS (Apple Silicon or Intel), Windows x64 or Linux x64 from [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest). [Verify and extract the archive](https://github.com/wjqburning/aseprite-mcp-rs/blob/main/docs/clients.md#platforms). Keep the folder in a stable location.
+
+## Connect and verify
+
+For manual setup in [Codex](../codex/) or [Claude Code](../claude-code/), set the stdio command to the installed server executable. Call `get_status` and check `batch.version` for the editor version. If it is missing, set `ASEPRITE_PATH` to the Aseprite executable. Session supports 29 of the 42 tools and keeps the canvas, selection and undo history across calls without a Live bridge.
+
+Only connect trusted clients. The server can run commands, read and write files, and access the clipboard.
 
 ## Draw your first pixel
 

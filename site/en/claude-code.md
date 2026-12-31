@@ -11,7 +11,7 @@ claude mcp add --transport stdio --scope user aseprite-mcp -- "/absolute/path/to
 claude mcp get aseprite-mcp
 ```
 
-Check that the command names the extracted binary, including `.exe` on Windows. If you only need access in one project, see the [Claude Code scope options](https://code.claude.com/docs/en/mcp).
+Check that the command names the installed server, including `.exe` on Windows. If you only need access in one project, see the [Claude Code scope options](https://code.claude.com/docs/en/mcp).
 
 ## Ask Claude to preview a loop
 

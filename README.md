@@ -19,9 +19,20 @@ Aseprite MCP RS is a local Rust [MCP](https://modelcontextprotocol.io/) server. 
 
 ## Quick start
 
-1. **Install Aseprite separately.** Download, verify and extract the [package for your platform](docs/clients.md#platforms). The executable bundles 42 tools and 6 skills for macOS (Apple Silicon and Intel), Windows x64 and Linux x64.
-2. [Connect your MCP client](docs/clients.md) over stdio using the extracted executable. Only connect trusted clients. The server can run Lua and editor commands, read and write files, and access the clipboard.
-3. Call `get_status` and check `batch.version`. If the editor is missing, set [`ASEPRITE_PATH`](docs/guide.md#environment-variables).
+**Install [Aseprite](https://www.aseprite.org/) separately.** Choose one way to install the local MCP server. All packages include 42 tools and 6 skills.
+
+| Installation | How to get the server |
+| --- | --- |
+| [Homebrew](https://github.com/wjqburning/homebrew-tap) · Apple Silicon or Intel Mac | `brew install wjqburning/tap/aseprite-mcp-rs` |
+| [crates.io](https://crates.io/crates/aseprite-mcp-rs) · stable Rust and Cargo | `cargo install --locked aseprite-mcp-rs` · Windows needs [MSVC](docs/clients.md#windows-x64). |
+| [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest) · clients with binary MCPB support | Search for `io.github.wjqburning/aseprite-mcp-rs` and install the unsigned `.mcpb` bundle if your client allows it. |
+| [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) · macOS, Windows x64 or Linux x64 | [Verify and extract](docs/clients.md#platforms) the native archive for your platform. |
+
+[Configure your client](docs/clients.md) to run the installed executable over stdio. Use `command -v aseprite-mcp-rs` on macOS or Linux, or `(Get-Command aseprite-mcp-rs).Source` in PowerShell to find it on your PATH. If the client registered the bundle for you, skip manual setup.
+
+Call `get_status` and check `batch.version` for the Aseprite version. If the editor is missing, set [`ASEPRITE_PATH`](docs/guide.md#environment-variables). Only connect trusted clients. The server can run Lua and editor commands, read and write files, and access the clipboard.
+
+[Step-by-step installation](https://wjqburning.github.io/aseprite-mcp-rs/headless/) · `mcp-name: io.github.wjqburning/aseprite-mcp-rs`
 
 ## Try it
 
@@ -43,29 +54,6 @@ To start from scratch, [draw a pixel](docs/examples.md#draw-and-read-a-pixel) an
 Previewing all 24 frames above took a median 130.6 ms in Session and 1,860 ms in Batch on an Apple M5 Pro. [See all six runs](docs/benchmark.md).
 
 For live editing, call `prepare_editor` with `{"operation":{"kind":"launch"}}` to install the bridge if needed and start Aseprite. Confirm that `get_status` reports `live.connected: true`.
-
-## Install with Homebrew on macOS
-
-```sh
-brew install wjqburning/tap/aseprite-mcp-rs
-echo "$(brew --prefix)/bin/aseprite-mcp-rs"
-```
-
-The tap installs the GitHub release for Apple Silicon or Intel. Use the printed path as the stdio command. Install Aseprite separately. [Homebrew Tap](https://github.com/wjqburning/homebrew-tap) · [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest)
-
-## Install with Cargo
-
-Use stable Rust and Cargo. On Windows, install the [MSVC toolchain](docs/clients.md#windows-x64). Aseprite is a separate installation.
-
-For versions published on crates.io, run the command below. If the crate is unavailable, use the [GitHub packages](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) or build from source.
-
-```sh
-cargo install --locked aseprite-mcp-rs
-```
-
-Set your client's stdio command to `aseprite-mcp-rs` or the full path printed by Cargo. The default location is `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows).
-
-MCP Registry ID · `mcp-name: io.github.wjqburning/aseprite-mcp-rs`
 
 ## Build from source
 

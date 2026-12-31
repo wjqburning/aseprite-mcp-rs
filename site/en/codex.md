@@ -4,7 +4,7 @@ Register the Aseprite MCP RS executable as a local stdio server in Codex. Then g
 
 ## Configure one server
 
-[Install the editor and server](../headless/) first. In `~/.codex/config.toml`, add this table or edit the existing entry. Replace the example with the absolute path to the extracted executable. On Windows use a path such as `C:/Tools/aseprite-mcp-rs.exe`.
+[Install the editor and server](../headless/) first. In `~/.codex/config.toml`, add this table or edit the existing entry. Replace the example with the absolute path to the installed server executable. On Windows use a path such as `C:/Tools/aseprite-mcp-rs.exe`.
 
 ```toml
 [mcp_servers.aseprite-mcp]

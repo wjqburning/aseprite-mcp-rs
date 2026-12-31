@@ -1,12 +1,48 @@
-# 用 AI 智能体无头编辑像素画
+# 安装 Aseprite MCP RS 并开始无头编辑
 
-Aseprite MCP RS 可以在后台保留一张画布，让智能体连续绘制，期间无需打开窗口。v0.9.0 的 42 个工具中有 29 个支持 Session，选区和撤销历史可以跨调用保留。
+通过 Homebrew、crates.io、MCP Registry 或 GitHub 压缩包安装服务端，接入客户端后，无需打开 Aseprite 窗口就能画出第一个像素。
 
-## 准备环境
+## 选择一种安装方式
 
-1. 单独安装 [Aseprite](https://www.aseprite.org/)。实际绘画由后台运行的编辑器完成，Session 无需安装 Live 桥接扩展。
-2. 从 [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) 下载当前平台的压缩包和同名 `.sha256` 文件。按[安装说明](https://github.com/wjqburning/aseprite-mcp-rs/blob/main/docs/clients.zh-CN.md#平台支持)校验后解压，保存在固定位置。
-3. 通过 stdio 接入 [Codex](../codex/) 或 [Claude Code](../claude-code/)。调用 `get_status`，检查 `batch.version`。服务可执行命令、读写文件和访问剪贴板，请只连接可信客户端。
+请先单独安装 [Aseprite](https://www.aseprite.org/)。MCP 服务会在本机运行编辑器。以下四种方式都提供相同的 42 个工具和 6 个技能。
+
+### macOS 上使用 Homebrew
+
+[Homebrew Tap](https://github.com/wjqburning/homebrew-tap) 会根据 Apple 芯片或 Intel 架构选择对应的 GitHub 正式版。最后一条命令输出客户端需要的路径。
+
+```sh
+brew install wjqburning/tap/aseprite-mcp-rs
+brew test wjqburning/tap/aseprite-mcp-rs
+echo "$(brew --prefix)/bin/aseprite-mcp-rs"
+```
+
+升级时先运行 `brew update`，再运行 `brew upgrade wjqburning/tap/aseprite-mcp-rs`。
+
+### 用 Cargo 从 crates.io 安装
+
+使用稳定版 Rust 和 Cargo 在本地编译 [crates.io 上的正式包](https://crates.io/crates/aseprite-mcp-rs)。Windows 还需要 [MSVC 生成工具](https://github.com/wjqburning/aseprite-mcp-rs/blob/main/docs/clients.zh-CN.md#windows-x64)。
+
+```sh
+cargo install --locked aseprite-mcp-rs
+```
+
+以 Cargo 输出的路径为准。macOS 和 Linux 默认安装到 `~/.cargo/bin/aseprite-mcp-rs`，Windows 默认为 `%USERPROFILE%\.cargo\bin\aseprite-mcp-rs.exe`。请在客户端中填入展开后的绝对路径。
+
+### 通过 MCP Registry 查找 MCPB
+
+在支持[官方 MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.wjqburning%2Faseprite-mcp-rs/versions/latest) 的客户端里搜索 `io.github.wjqburning/aseprite-mcp-rs`。该条目指向一个在本机通过 stdio 运行的服务，提供未签名的二进制扩展包。如果客户端支持本地导入，也可以从 [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) 下载 `.mcpb`，对照同名 `.sha256` 文件验证后导入。
+
+如果客户端要求扩展签名，或无法选择对应平台的可执行文件，请使用预编译压缩包。如果导入后已自动注册服务，跳过手动配置。
+
+### 从 GitHub 下载预编译包
+
+从 [GitHub Releases](https://github.com/wjqburning/aseprite-mcp-rs/releases/latest) 下载适用于 macOS（Apple 芯片或 Intel）、Windows x64 或 Linux x64 的压缩包和同名 `.sha256` 文件。按[安装说明](https://github.com/wjqburning/aseprite-mcp-rs/blob/main/docs/clients.zh-CN.md#平台支持)校验后解压，保存在固定位置。
+
+## 连接并验证
+
+手动配置 [Codex](../codex/) 或 [Claude Code](../claude-code/) 时，将 stdio 启动命令设为服务端可执行文件的绝对路径。调用 `get_status`，查看 `batch.version` 中的编辑器版本。如果找不到编辑器，将 `ASEPRITE_PATH` 设为 Aseprite 可执行文件的路径。42 个工具中有 29 个支持 Session。它可以跨调用保留画布、选区和撤销历史，无需安装 Live 桥接扩展。
+
+服务可执行命令、读写文件和访问剪贴板，请只连接可信客户端。
 
 ## 画出第一个像素
 

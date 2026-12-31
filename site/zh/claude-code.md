@@ -11,7 +11,7 @@ claude mcp add --transport stdio --scope user aseprite-mcp -- "/absolute/path/to
 claude mcp get aseprite-mcp
 ```
 
-检查启动命令是否指向解压后的程序，Windows 需包含 `.exe`。若只想在一个项目中使用，请查看 [Claude Code 的作用域说明](https://code.claude.com/docs/en/mcp)。
+检查启动命令是否指向安装后的服务端程序，Windows 需包含 `.exe`。若只想在一个项目中使用，请查看 [Claude Code 的作用域说明](https://code.claude.com/docs/en/mcp)。
 
 ## 让 Claude 预览循环衔接
 

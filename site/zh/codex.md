@@ -4,7 +4,7 @@
 
 ## 配置服务
 
-先[安装编辑器和服务端](../headless/)。在 `~/.codex/config.toml` 中加入以下配置，已有同名条目就直接修改。将示例路径换成解压后的可执行文件绝对路径。Windows 可用 `C:/Tools/aseprite-mcp-rs.exe` 这样的路径。
+先[安装编辑器和服务端](../headless/)。在 `~/.codex/config.toml` 中加入以下配置，已有同名条目就直接修改。将示例路径换成安装后的服务端可执行文件绝对路径。Windows 可用 `C:/Tools/aseprite-mcp-rs.exe` 这样的路径。
 
 ```toml
 [mcp_servers.aseprite-mcp]

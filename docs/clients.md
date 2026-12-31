@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Editing guide](guide.md) · [简体中文](clients.zh-CN.md)
 
+[Install with Homebrew, crates.io or the MCP Registry](https://wjqburning.github.io/aseprite-mcp-rs/headless/) or download a native archive below. If your client registered the MCPB, skip manual setup and [verify the connection](#verify-the-connection).
+
 ## Platforms
 
 | Platform | Archive target | Verification |
@@ -18,7 +20,7 @@ archive=aseprite-mcp-rs-vX.Y.Z-aarch64-apple-darwin.tar.gz
 shasum -a 256 -c "$archive.sha256" && tar -xzf "$archive"
 ```
 
-Keep the unpacked folder in a stable location. Replace `/absolute/path/to/aseprite-mcp-rs` below with the **executable** inside it, or your source build's `target/release/aseprite-mcp-rs`. Use one configuration per client. Merge entries into existing settings and preserve other servers.
+Keep the unpacked folder in a stable location. Replace `/absolute/path/to/aseprite-mcp-rs` below with the **executable** from your installation, or your source build's `target/release/aseprite-mcp-rs`. Use one configuration per client. Merge entries into existing settings and preserve other servers.
 
 ## Windows x64
 

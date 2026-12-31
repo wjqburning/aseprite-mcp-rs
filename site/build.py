@@ -21,7 +21,7 @@ HOME = {
 }
 OUT = ROOT / "target/pages" / BASE.strip("/")
 TOPICS = [
-    ("headless", "Headless editing", "无头编辑"),
+    ("headless", "Install & edit", "安装与无头编辑"),
     ("codex", "Codex setup", "配置 Codex"),
     ("claude-code", "Claude Code setup", "配置 Claude Code"),
     ("editing-modes", "Batch, Session & Live", "三种编辑模式"),
@@ -144,7 +144,7 @@ def render(lang, pages, slug=""):
         <div><div class="overline">{tr('Aseprite MCP RS · Field guide','Aseprite MCP RS · 使用指南')}</div>
         <h1>{tr('Pixel art for<br><em>AI agents.</em>', '用 AI 智能体<br><em>编辑像素画</em>')}</h1>
         <p>{desc}</p>
-        <div class="buttons"><a class="primary" href="{home}headless/">{tr('Get started','开始使用')} →</a>
+        <div class="buttons"><a class="primary" href="{home}headless/">{tr('Installation','安装指南')} →</a>
         <a href="{REPO}/releases/latest">{tr('Download','下载')} ↓</a></div></div>
         <div>{viewer(zh)}<p class="caption">192 × 54 px　·　24 {tr('frames','帧')}　·　80 ms</p></div></section>
         <section id="guides"><h2>{guides}</h2><div class="cards">{cards}</div></section>"""
