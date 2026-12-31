@@ -3,6 +3,8 @@ use image::{ImageFormat, Rgba, RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
 use std::{io::Cursor, path::Path};
 
+const PREVIEW_PIXELS: u64 = 16 << 20;
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 pub struct Point {
     pub x: f64,
@@ -12,6 +14,7 @@ pub struct Point {
 #[serde(rename_all = "camelCase")]
 pub struct Sequence {
     filename: String,
+    style_revision: Option<String>,
     pub width: u32,
     pub height: u32,
     pub columns: u32,
@@ -23,7 +26,7 @@ pub struct Sequence {
 fn png(image: &RgbaImage, meta: Value) -> Result<Reply> {
     Ok(media(meta, "image/png", &encode_png(image)?))
 }
-fn encode_png(image: &RgbaImage) -> Result<Vec<u8>> {
+pub(crate) fn encode_png(image: &RgbaImage) -> Result<Vec<u8>> {
     let mut buf = Cursor::new(Vec::new());
     image.write_to(&mut buf, ImageFormat::Png)?;
     Ok(buf.into_inner())
@@ -346,7 +349,7 @@ impl Editor {
             .remove("file");
         let (w, h) = image::image_dimensions(&out)?;
         ensure!(
-            u64::from(w) * u64::from(h) <= 16 << 20 && w.min(h) > 0,
+            u64::from(w) * u64::from(h) <= PREVIEW_PIXELS && w.min(h) > 0,
             "preview exceeds 16 megapixels; request a crop"
         );
         let src = image::open(out)?.into_rgba8();
@@ -410,17 +413,36 @@ fn preview_image(src: &RgbaImage, a: &Value, meta: &mut Value) -> RgbaImage {
 }
 
 impl Editor {
-    pub async fn inspect(&self, name: &str, mode: &str, a: &Value) -> Result<Reply> {
+    async fn render_sequence(
+        &self,
+        name: &str,
+        mode: &str,
+        a: &Value,
+    ) -> Result<(Sequence, Vec<RgbaImage>)> {
         let d = tempfile::tempdir()?;
-        let rules = (name == "check_style")
-            .then(|| style::Rules::read(a))
-            .transpose()?;
         let out = d.path().join("frames.png");
-        let mut req = json!({"out":out,"checkBounds":name=="validate_animation","uniqueFrames":rules.is_some()});
+        let style = matches!(
+            name,
+            "check_style" | "derive_style" | "preview_style" | "correct_style" | "compare_style"
+        );
+        let mut req = json!({"out":out,"checkBounds":name=="validate_animation","uniqueFrames":matches!(name,"check_style"|"derive_style"),
+            "style":style,"singleImage":style && a["sequence"]!=true});
         for k in ["sprite", "frame", "frames", "tag", "anchor"] {
             if let Some(v) = a.get(k) {
                 req[k] = v.clone()
             }
+        }
+        // Pin path aliases to the live canvas. A disk reference intentionally
+        // uses Batch, even when the corresponding tab has unsaved changes.
+        if style
+            && mode == "live"
+            && let Some(path) = a["sprite"]
+                .as_str()
+                .map(Path::new)
+                .filter(|p| p.is_absolute())
+            && let Some(id) = writes::live_sprite_id(&self.open_documents().await?, path)?
+        {
+            req["sprite"] = json!(id);
         }
         if name == "compare_frames" {
             req["frames"] = json!([a["from"], a["to"]]);
@@ -432,13 +454,19 @@ impl Editor {
             self.invoke("inspect_frames", mode, &req, true).await?["result"].take(),
         )?;
         let images = s.load(&out)?;
+        Ok((s, images))
+    }
+
+    pub async fn inspect(&self, name: &str, mode: &str, a: &Value) -> Result<Reply> {
+        let (s, images) = self.render_sequence(name, mode, a).await?;
         let scale = number(a, "scale", 1);
         ensure!(
-            u64::from(s.width)
-                * u64::from(s.height)
-                * images.len() as u64
-                * u64::from(scale * scale)
-                <= 16 << 20,
+            matches!(name, "compare_style" | "preview_style")
+                || u64::from(s.width)
+                    * u64::from(s.height)
+                    * images.len() as u64
+                    * u64::from(scale * scale)
+                    <= PREVIEW_PIXELS,
             "scaled output exceeds 16 megapixels; lower scale or select fewer frames"
         );
         match name {
@@ -446,11 +474,36 @@ impl Editor {
                 let metrics = (name == "analyze_sprite").then(|| measure(&images[0]));
                 analyze(&images[0], s.frames[0], metrics.as_ref(), a).map(text)
             }
-            "check_style" => Ok(text(rules.context("missing style rules")?.check(
+            "check_style" => Ok(text(style::Rules::read(a)?.check(
                 &s.filename,
                 &s.frames,
                 &images,
             ))),
+            "derive_style" => style::derive(&s.frames, &images).map(text),
+            "compare_style" => {
+                let file = a["reference"].as_str().context("missing reference")?;
+                ensure!(Path::new(file).is_file(), "missing reference file");
+                let req = json!({"sprite":file,"frame":number(a,"referenceFrame",1),"sequence":a["referenceSequence"]==true});
+                let (reference, original) = self.render_sequence(name, "batch", &req).await?;
+                let meta = json!({"reference":file,"referenceFrame":reference.frames[0],"filename":s.filename,"frame":s.frames[0]});
+                style_comparison(&original[0], &images[0], scale, meta)
+            }
+            "preview_style" | "correct_style" => {
+                let rules = style::Rules::read(a)?;
+                let document = json!([
+                    mode,
+                    a["sprite"],
+                    a["styleSession"],
+                    s.filename,
+                    s.style_revision
+                ]);
+                let (fixed, meta) = rules.plan(&images[0], s.frames[0], a, document)?;
+                if name == "preview_style" {
+                    style_comparison(&images[0], &fixed, scale, meta)
+                } else {
+                    style::save_corrected(self, mode, a, &fixed, meta).await
+                }
+            }
             "compare_frames" => compare(&s, &images, scale),
             "validate_animation" => {
                 let metrics: Vec<_> = images.iter().map(measure).collect();
@@ -471,6 +524,10 @@ impl Editor {
 #[derive(Default)]
 pub(crate) struct Bounds(Option<(u32, u32, u32, u32)>);
 impl Bounds {
+    pub(crate) fn aspect(&self) -> Option<f64> {
+        self.0
+            .map(|(l, t, r, b)| f64::from(r - l + 1) / f64::from(b - t + 1))
+    }
     pub fn margin(&self, image: &RgbaImage) -> Option<u32> {
         self.0.map(|(l, t, r, b)| {
             l.min(t)
@@ -482,7 +539,7 @@ impl Bounds {
         let (l, t, r, b) = self.0.unwrap_or((x, y, x, y));
         self.0 = Some((l.min(x), t.min(y), r.max(x), b.max(y)));
     }
-    fn rect(&self) -> Value {
+    pub(crate) fn rect(&self) -> Value {
         self.0.map_or(
             Value::Null,
             |(x, y, r, b)| json!({"x":x,"y":y,"width":r-x+1,"height":b-y+1}),
@@ -501,6 +558,31 @@ pub(crate) fn visible_pixels(im: &RgbaImage) -> impl Iterator<Item = (u32, u32, 
     im.enumerate_pixels().filter(|(_, _, p)| p[3] != 0)
 }
 
+pub(crate) fn neighborhood(im: &RgbaImage, x: u32, y: u32) -> (u32, bool) {
+    let mut exposed = 0;
+    let mut isolated = true;
+    for (dx, dy) in [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ] {
+        if im
+            .get_pixel_checked(x.wrapping_add_signed(dx), y.wrapping_add_signed(dy))
+            .is_some_and(|p| p[3] != 0)
+        {
+            isolated = false;
+        } else if dx == 0 || dy == 0 {
+            exposed += 1;
+        }
+    }
+    (exposed, isolated)
+}
+
 fn measure(im: &RgbaImage) -> Metrics {
     let mut m = Metrics::default();
     let (mut wx, mut wy, mut total) = (0u64, 0u64, 0u64);
@@ -511,26 +593,8 @@ fn measure(im: &RgbaImage) -> Metrics {
         wy += u64::from(y) * alpha;
         total += alpha;
         m.bounds.include(x, y);
-        let mut isolated = true;
-        for (dx, dy) in [
-            (1, 0),
-            (-1, 0),
-            (0, 1),
-            (0, -1),
-            (1, 1),
-            (1, -1),
-            (-1, 1),
-            (-1, -1),
-        ] {
-            if im
-                .get_pixel_checked(x.wrapping_add_signed(dx), y.wrapping_add_signed(dy))
-                .is_some_and(|p| p[3] != 0)
-            {
-                isolated = false
-            } else if dx == 0 || dy == 0 {
-                m.perimeter += 1
-            }
-        }
+        let (edges, isolated) = neighborhood(im, x, y);
+        m.perimeter += edges;
         if isolated {
             m.isolated += 1
         }
@@ -594,40 +658,109 @@ impl Delta {
         self.count() as f64 / self.union.max(1) as f64
     }
 }
-fn difference(a: &RgbaImage, b: &RgbaImage, mut mask: Option<&mut RgbaImage>) -> Delta {
+fn difference(a: &RgbaImage, b: &RgbaImage, mut mark: impl FnMut(u32, u32, Rgba<u8>)) -> Delta {
     let mut d = Delta::default();
-    for (x, y, l) in a.enumerate_pixels() {
-        let r = b.get_pixel(x, y);
-        if l[3] == 0 && r[3] == 0 {
-            continue;
-        }
-        d.union += 1;
-        if l == r {
-            continue;
-        }
-        d.bounds.include(x, y);
-        let color = if l[3] == 0 {
-            d.added += 1;
-            [32, 206, 114, 255]
-        } else if r[3] == 0 {
-            d.removed += 1;
-            [244, 66, 90, 255]
-        } else {
-            d.recolored += 1;
-            [255, 194, 38, 255]
-        };
-        if let Some(m) = mask.as_mut() {
-            m.put_pixel(x, y, Rgba(color))
+    // Visit the union of the two rectangles, never the potentially huge
+    // padded canvas formed by a very wide and a very tall sprite.
+    let clear = Rgba([0; 4]);
+    for y in 0..a.height().max(b.height()) {
+        let row_width = |im: &RgbaImage| if y < im.height() { im.width() } else { 0 };
+        for x in 0..row_width(a).max(row_width(b)) {
+            let l = a.get_pixel_checked(x, y).unwrap_or(&clear);
+            let r = b.get_pixel_checked(x, y).unwrap_or(&clear);
+            if l[3] == 0 && r[3] == 0 {
+                continue;
+            }
+            d.union += 1;
+            if l == r {
+                continue;
+            }
+            d.bounds.include(x, y);
+            let color = if l[3] == 0 {
+                d.added += 1;
+                [32, 206, 114, 255]
+            } else if r[3] == 0 {
+                d.removed += 1;
+                [244, 66, 90, 255]
+            } else {
+                d.recolored += 1;
+                [255, 194, 38, 255]
+            };
+            mark(x, y, Rgba(color));
         }
     }
     d
 }
+fn style_comparison(
+    left: &RgbaImage,
+    right: &RgbaImage,
+    scale: u32,
+    mut meta: Value,
+) -> Result<Reply> {
+    let w = left.width().max(right.width());
+    let h = left.height().max(right.height());
+    let requested = scale;
+    let mut scale = scale;
+    let mut step = 1u32;
+    let fits = |zoom: u32, div: u32| {
+        3 * u64::from(w.div_ceil(div)) * u64::from(h.div_ceil(div)) * u64::from(zoom * zoom)
+            <= PREVIEW_PIXELS
+    };
+    while scale > 1 && !fits(scale, step) {
+        scale -= 1;
+    }
+    while !fits(scale, step) {
+        step *= 2;
+    }
+    let (pw, ph) = (w.div_ceil(step), h.div_ceil(step));
+    let mut sheet = RgbaImage::new(pw * 3, ph);
+    for (offset, panel) in [(0, left), (pw, right)] {
+        if step == 1 {
+            imageops::replace(&mut sheet, panel, i64::from(offset), 0);
+        } else {
+            // Keep a visible sample per cell so sparse artwork doesn't vanish.
+            for (x, y, pixel) in visible_pixels(panel) {
+                sheet.put_pixel(offset + x / step, y / step, *pixel);
+            }
+        }
+    }
+    let d = difference(left, right, |x, y, color| {
+        sheet.put_pixel(2 * pw + x / step, y / step, color)
+    });
+    meta["panels"] = json!(["reference", "candidate", "diff"]);
+    meta["requestedScale"] = json!(requested);
+    meta["scale"] = json!(f64::from(scale) / f64::from(step));
+    meta["sampleStep"] = json!(step);
+    if step > 1 {
+        meta["previewNote"] = json!(
+            "Reduced display only. A cell may combine differences. Metrics and export use full resolution."
+        );
+    }
+    meta["referenceMetrics"] = style::describe(left);
+    meta["candidateMetrics"] = style::describe(right);
+    meta["difference"] = json!({"added":d.added,"removed":d.removed,"recolored":d.recolored,
+        "changedPixels":d.count(),"bounds":d.bounds.rect(),"visibleUnion":d.union,
+        "silhouetteIoU":(d.union>0).then(||f64::from(d.union-d.added-d.removed)/f64::from(d.union))});
+    meta["review"] = json!(
+        "Top-left aligned. Green added, red removed, gold color/alpha. Visually assess proportions, outline rhythm, light direction and shading. Separate pose changes from style. Overlap is not a style score."
+    );
+    if scale > 1 {
+        sheet = imageops::resize(
+            &sheet,
+            3 * pw * scale,
+            ph * scale,
+            imageops::FilterType::Nearest,
+        );
+    }
+    png(&sheet, meta)
+}
+
 fn compare(s: &Sequence, images: &[RgbaImage], scale: u32) -> Result<Reply> {
     let [a, b] = images else {
         anyhow::bail!("expected two frames")
     };
     let mut mask = RgbaImage::new(s.width, s.height);
-    let d = difference(a, b, Some(&mut mask));
+    let d = difference(a, b, |x, y, p| mask.put_pixel(x, y, p));
     let mut meta = json!({"from":s.frames[0],"to":s.frames[1],"added":d.added,"removed":d.removed,"recolored":d.recolored,
     "changedPixels":d.count(),"changeRatio":d.ratio(),"bounds":d.bounds.rect(),"scale":scale});
     if let (Some(l), Some(r)) = (measure(a).center, measure(b).center) {
@@ -701,7 +834,7 @@ fn validate(s: &Sequence, images: &[RgbaImage], metrics: &[Metrics], a: &Value) 
             continue;
         }
         let prev = (i + n - 1) % n;
-        let d = difference(&images[prev], im, None);
+        let d = difference(&images[prev], im, |_, _, _| {});
         let pair = json!({"previous":s.frames[prev],"loop":i==0,"changeRatio":d.ratio()});
         if d.count() == 0 {
             report("duplicate", pair)
@@ -723,6 +856,7 @@ mod tests {
     fn sequence(width: u32, frames: Vec<u32>) -> Sequence {
         Sequence {
             filename: String::new(),
+            style_revision: None,
             width,
             height: 1,
             columns: 1,
@@ -903,6 +1037,18 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn mismatched_panels_include_both_tails() {
+        let mut a = RgbaImage::new(65535, 1);
+        let mut b = RgbaImage::new(1, 65535);
+        a.put_pixel(65534, 0, Rgba([255; 4]));
+        b.put_pixel(0, 65534, Rgba([255; 4]));
+        let mut hits = vec![];
+        let d = difference(&a, &b, |x, y, _| hits.push((x, y)));
+        assert_eq!((d.union, d.removed, d.added), (2, 1, 1));
+        assert_eq!(hits, [(65534, 0), (0, 65534)]);
+    }
+
+    #[test]
     fn frame_delta() -> Result<()> {
         let mut a = RgbaImage::new(4, 1);
         let mut b = a.clone();
@@ -914,7 +1060,7 @@ mod tests {
         a.put_pixel(2, 0, Rgba([10, 20, 30, 128]));
         b.put_pixel(2, 0, solid);
         b.put_pixel(3, 0, solid);
-        let d = difference(&a, &b, None);
+        let d = difference(&a, &b, |_, _, _| {});
         assert_eq!(
             (d.added, d.removed, d.recolored, d.union, d.ratio()),
             (1, 1, 1, 3, 1.0)

@@ -188,6 +188,20 @@ Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tok
 
 PNG 存在插件属性时需要另存为原生格式。回滚或撤销后，只要画布重新符合单层 PNG 的保存条件，就可以继续保存。重做恢复属性时，保护也随之恢复。
 
+### 从参考图建立风格规范
+
+1. 在参考素材上调用 `analyze_frames`，传入 `{"kind":"derive_style","frames":[1,2]}`。可改用一个 `tag`，默认检查全部帧。核对返回的 `profile`，再用上面的 `export_assets` 保存。色板取所有可见 RGB 的并集，超过 256 色或全部为空会拒绝提取。非空帧决定比例和边距。只有同一颜色在每个非空帧的轮廓上均占过半时，才会建议描边色。纯色填充也可能符合这个条件。
+2. 对待检查素材调用 `analyze_frames` 的 `style`。可选规则包括八邻域孤立像素上限 `maxIsolated`、亮度级数上限 `maxTones`（按 0.299R + 0.587G + 0.114B 四舍五入）、可见包围框宽高比 `minAspect` 和 `maxAspect`。描边用 `outlineColor`、`outlineWidth`（向内 1 至 4 像素，默认 1）和 `minOutlineCoverage`（匹配比例，默认 1）。按上下左右到透明像素或画布外的距离测量，包含透明孔洞。空帧不检查轮廓和比例，可另用 `validate` 检出。
+3. 用 `analyze_frames` 传入 `{"kind":"compare_style","reference":"hero.aseprite","referenceFrame":1,"frame":1,"scale":4}`。磁盘参考图和当前帧左上对齐，右侧差异图用绿、红、黄分别表示新增、移除和颜色或透明度变化。请能看图的 Agent 对照比例、描边、光源和明暗分区，区分姿势差异。轮廓交并比只衡量空间重叠。服务本身不调用外部模型。
+4. 用 `preview` 传入 `{"kind":"style","file":"hero.json","frame":1,"fixes":["palette","outline","isolated"]}`。默认的 `repair` 只处理违规项。规范允许保留部分孤立点时，程序无法判断该删哪些，会保留并提示。若要统一所有描边或清除全部孤立点，明确选择 `"strategy":"normalize"` 并重新预览。描边优先于最近 RGB 映射，着色保留透明度。检查原图、结果、差异图和 `remainingIssues`。默认修正引入新违规时会阻止导出。
+5. 确认 `canExport` 为真后，用同一后端、素材、帧和修正选项调用 `export_assets`。将 `kind` 改为 `correct_style`，加上返回的 `previewId` 和 `"out":"candidate.png"`。素材或规范有变，请重新预览。仅新建单帧合成 PNG，保留图层、原文件和已有输出。
+
+编号静态图默认只读单张。按需对目标启用 `sequence=true`，对磁盘参考图启用 `referenceSequence=true`。原生动画保留多帧。规范文件中的字段名必须唯一。大图预览会自动缩放，`sampleStep` 大于 1 时一个显示像素可能合并多处差异。统计和导出均使用原始分辨率。
+
+Live 风格操作通过硬链接和软链接也会读取已打开的画布。若匹配多个画布，或路径指向已打开序列的后续成员，请指定画布 ID、帧号和 `sequence=true`。对照用的参考图始终从磁盘读取。服务根据打开时的帧数保护连续编号的原始路径，文件移走后仍生效。手动跳选的不连续序列请使用独立输出目录，Aseprite 不会返回各帧的完整路径。
+
+默认修正先清理不允许的孤立点和映射颜色，再重新判断是否需要描边。新增违规 `newViolations` 或已有违规恶化 `worsenedViolations` 都会阻止默认导出。显式选择统一处理时仍会报告这两项，需要单独预览。
+
 ## 素材处理与引擎交付
 
 启动时传入工具集，例如 `aseprite-mcp-rs --tools drawing,animation` 或 `mcp-lazy run --idle-timeout 0 -- aseprite-mcp-rs --tools base`。默认 `all` 保留 42 个工具原名。`base` 提供文档管理、检查和预览。`drawing`、`animation`、`export` 在基础工具上增加对应功能，可用逗号组合。直接调用和批量步骤都会拒绝未启用的工具，依赖缺失的 Skills 也会隐藏。工具集只精简上下文，不提供权限隔离。

@@ -86,6 +86,8 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 
 使用专用空白编辑器运行 `python3 -B tests/workflows.py --live --stress`，每种后端执行 100 轮编辑、重放、状态查询和风格校验。省略 `--live` 仅测 Batch 和 Session。
 
+用 `python3 -B tests/style.py --stress` 验证 Batch 和 Session 的风格提取、结构检查、视觉对照、修正与防覆盖。对空白独立编辑器追加 `--live-only` 单测 Live。每个后端完成 100 轮导出和冲突检查。可用 `--evidence 新目录` 保留对照图。 每轮还会拒绝过期预览。用例覆盖规范重名字段、编号图片、修正引入新违规、并发写入、2400 × 2400 大图和 macOS 中已移动文件的等价路径。 压测还验证 Live 文件别名读取未保存画面、Session 连续编号路径保护和三个后端对违规恶化的拦截，并回读导出图核对高光。
+
 ## 素材验收
 
 使用空闲的独立编辑器执行 `python3 -B tests/assets.py --live --stress --godot godot`。有授权的 Unity 6 编辑器可追加 `--unity /path/to/Unity`。两个引擎都使用临时项目。Godot 推进实际播放并逐帧核对。Unity 导入两份素材，在带有 Animator 和 SpriteRenderer 的临时对象上采样四段动画，要求 12 个采样点的精灵全部符合预期。再次启动编辑器播放已保存的动画，并导入自动排版的宽图集。素材检查还覆盖 PNG 回滚、索引色透明度、反向预览与风格检查去重。`tests/batch_process.py` 在写入阻塞时取消排队中的 32 个带编号保存和 1 个普通保存，并核对文件和实际调用记录。省略某个引擎只检查其生成文件。
@@ -94,12 +96,12 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 
 | 工具集 | 工具数 | 技能数 | 输入 Token |
 |---|---:|---:|---:|
-| `all` | 42 | 6 | 34,578 |
-| `animation` | 22 | 3 | 18,762 |
-| `base` | 13 | 2 | 6,427 |
-| `drawing` | 24 | 4 | 21,971 |
-| `drawing,animation,export` | 31 | 6 | 29,396 |
-| `export` | 16 | 3 | 8,947 |
+| `all` | 42 | 6 | 35,696 |
+| `animation` | 22 | 3 | 19,390 |
+| `base` | 13 | 2 | 7,055 |
+| `drawing` | 24 | 4 | 22,599 |
+| `drawing,animation,export` | 31 | 6 | 30,514 |
+| `export` | 16 | 3 | 10,065 |
 
 统计仅包含输入 Schema。客户端可能按需加载工具，或加入自己的提示词。测试将四次调用合并为一次事务，编辑调用减少 75%，对比像素、时长和属性。步数上限仍为 64。
 

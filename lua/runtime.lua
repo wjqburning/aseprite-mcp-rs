@@ -448,8 +448,13 @@ MCP.last_selection = {}
 -- Retain the version actually opened or saved across lazy server reconnects.
 -- Looking at an already open tab must never acknowledge a newer disk version.
 local documents = rawget(_G, "__aseprite_mcp_documents") or {}
+local single_image = {png=true,jpg=true,jpeg=true,bmp=true,tga=true,pcx=true,qoi=true,svg=true}
+local function sequence_frames(spr)
+  if single_image[app.fs.fileExtension(spr.filename):lower()] then return #spr.frames end
+end
 local function remember(spr, input, flat)
-  local doc = {source=input}
+  -- Pin the original range even when frames are later inserted or deleted.
+  local doc = {source=input, sequenceFrames=sequence_frames(spr)}
   -- Compare against the editor's actual defaults, including localized names.
   -- An RGB/gray PNG cannot carry a separately edited working palette.
   if flat then
@@ -468,7 +473,7 @@ local function touch(spr)
 end
 
 -- ref: nil (active sprite), sprite id (number), file path or tab title.
-local function resolve_sprite(ref)
+local function resolve_sprite(ref, single)
   if ref == nil or ref == "" then
     local s = app.sprite
     if not s then fail("No active sprite. Pass 'sprite' (a file path or sprite id), or open/create one first.") end
@@ -500,7 +505,12 @@ local function resolve_sprite(ref)
     if input then
       for _, tab in ipairs(app.sprites) do existing[tab.id] = true end
     end
-    local s = app.open(ref)
+    local s
+    if single and single_image[app.fs.fileExtension(ref):lower()] then
+      s = Sprite{fromFile=ref, oneFrame=true}
+    else
+      s = app.open(ref)
+    end
     if not s then fail("Aseprite could not open '%s'", ref) end
     local query = MCP.ctx.query
     if query and not query.existing[s.id] then
@@ -518,8 +528,8 @@ local function resolve_sprite(ref)
   fail("Sprite '%s' is not open and no such file exists", ref)
 end
 
-function MCP.sprite(ref)
-  return touch(resolve_sprite(ref))
+function MCP.sprite(ref, single)
+  return touch(resolve_sprite(ref, single))
 end
 
 local function walk_layers(container, out, prefix)
@@ -1240,7 +1250,6 @@ local function with_inputs(fn)
   return result
 end
 
-local single_image = {png=true,jpg=true,jpeg=true,bmp=true,tga=true,pcx=true,qoi=true,svg=true}
 local function expect_files(file, count)
   if single_image[app.fs.fileExtension(file):lower()] then MCP.ctx.expectedFiles = count end
 end
@@ -1479,6 +1488,7 @@ function MCP.dispatch(reqText)
     if #saved > 0 then resp.saved = saved end
   end
   resp.expectedFiles = MCP.ctx.expectedFiles
+  resp.sequenceFrames = MCP.ctx.sequenceFrames
   resp.pendingSave = MCP.ctx.pendingSave
   if MCP.mode == "live" and app.isUIAvailable then pcall(app.refresh) end
   MCP.ctx.inCall = false
@@ -1645,6 +1655,9 @@ handler("list_sprites", false, function(a)
     local info = MCP.sprite_summary(s)
     res[#res+1] = info
     local doc = documents[s.id]
+    if a.protect then
+      info.sequenceFrames = doc and doc.sequenceFrames or sequence_frames(s)
+    end
     if a.protect and doc then
       if doc.source then
         info.original, info.revision, info.resolved = doc.source.file, doc.source.revision, doc.source.resolved
@@ -1706,6 +1719,7 @@ handler("open_sprite", false, function(a)
   else
     spr = MCP.sprite(a.file)
   end
+  MCP.ctx.sequenceFrames = sequence_frames(spr)
   return MCP.sprite_info(spr)
 end)
 
@@ -4361,7 +4375,21 @@ function MCP.inspect_frames(spr, a)
 end
 
 handler("inspect_frames", false, function(a)
-  return MCP.inspect_frames(MCP.sprite(a.sprite), a)
+  local spr = MCP.sprite(a.sprite, a.singleImage)
+  -- Session and Live can already hold a numbered image sequence. Never
+  -- reopen the disk file over edits, or silently include adjacent images.
+  if a.singleImage and #spr.frames > 1 and single_image[app.fs.fileExtension(spr.filename):lower()] then
+    if a.tag or (a.frame and a.frame ~= 1) then fail("Choose sequence=true for image sequences") end
+    for _, n in ipairs(a.frames or {}) do
+      if n ~= 1 then fail("Choose sequence=true for image sequences") end
+    end
+    if not a.frames then a.frame = 1 end
+  end
+  local result = MCP.inspect_frames(spr, a)
+  if a.style and MCP.mode == "live" and MCP.ctx.query and #MCP.ctx.query.opened == 0 then
+    result.styleRevision = MCP.revision(spr.id)
+  end
+  return result
 end)
 
 -- Renders frames to a PNG strip at a.out (the MCP server upscales it for viewing).

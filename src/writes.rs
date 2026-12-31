@@ -220,30 +220,128 @@ pub fn outside_recovery(path: &Path, recovery: &Path) -> Result<()> {
         !path.starts_with(recovery) && !dest.starts_with(&root),
         "Reserved recovery directory. Restore a draft to a new file first"
     );
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     for dir in dest.ancestors() {
-        ensure!(
-            !windows::same_name(dir, &root)?,
-            "Reserved recovery directory"
-        );
+        ensure!(!same_name(dir, &root)?, "Reserved recovery directory");
     }
     Ok(())
+}
+
+#[cfg(windows)]
+use crate::windows::same_name;
+
+// With no inode left, compare the resolved names conservatively, including
+// canonical equivalents and non-ASCII case pairs on macOS.
+#[cfg(target_os = "macos")]
+fn same_name(left: &Path, right: &Path) -> Result<bool> {
+    use core_foundation::{
+        base::{CFComparisonResult, TCFType},
+        string::{CFString, CFStringCompare, kCFCompareCaseInsensitive, kCFCompareNonliteral},
+    };
+    let name = |p: &Path| {
+        p.to_str()
+            .map(CFString::new)
+            .context("invalid macOS filename")
+    };
+    let (a, b) = (name(left)?, name(right)?);
+    // SAFETY: CFString owns both references until the comparison returns.
+    Ok(unsafe {
+        CFStringCompare(
+            a.as_concrete_TypeRef(),
+            b.as_concrete_TypeRef(),
+            kCFCompareCaseInsensitive | kCFCompareNonliteral,
+        )
+    } == CFComparisonResult::EqualTo)
 }
 
 fn aliases(left: &Path, right: &Path) -> Result<bool> {
     if left.try_exists()? && right.try_exists()? {
         return Ok(identity(left)? == identity(right)?);
     }
-    #[cfg(windows)]
-    return windows::same_name(&resolved(left), &resolved(right));
-    #[cfg(unix)]
-    {
-        // A deleted or moved file has no identity, but its parent can still
-        // have aliases (e.g. /var and /private/var on macOS).
-        let (left, right) = (resolved(left), resolved(right));
-        Ok(left == right
-            || (cfg!(target_os = "macos") && left.as_os_str().eq_ignore_ascii_case(&right)))
+    let (left, right) = (resolved(left), resolved(right));
+    #[cfg(any(windows, target_os = "macos"))]
+    return same_name(&left, &right);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Ok(left == right)
+}
+
+fn tab_paths(tab: &Value) -> impl Iterator<Item = &Path> {
+    ["filename", "original", "resolved"]
+        .into_iter()
+        .filter_map(|key| tab[key].as_str().map(Path::new))
+        .filter(|p| p.is_absolute())
+}
+
+// Aseprite loads consecutive trailing numbers, retaining the first number's
+// minimum width. Use the count captured on open, never rescan a changed folder.
+fn sequence_members(tab: &Value) -> Result<impl Iterator<Item = PathBuf> + '_> {
+    let first = Path::new(
+        tab["original"]
+            .as_str()
+            .or_else(|| tab["filename"].as_str())
+            .context("missing filename")?,
+    );
+    let stem = first
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let prefix = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let width = stem.len() - prefix.len();
+    let ext = first
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let count = tab["sequenceFrames"].as_u64().unwrap_or(1);
+    let (start, end) = if count > 1 && first.is_absolute() && width > 0 && !ext.is_empty() {
+        let start = stem[prefix.len()..].parse::<u64>()?;
+        (
+            start,
+            start
+                .checked_add(count)
+                .context("sequence number overflow")?,
+        )
+    } else {
+        (0, 0)
+    };
+    Ok((start..end)
+        .skip(1)
+        .map(move |n| first.with_file_name(format!("{prefix}{n:0width$}.{ext}"))))
+}
+
+pub(crate) fn live_sprite_id(tabs: &Value, path: &Path) -> Result<Option<u64>> {
+    let mut found = None;
+    let current = if path.try_exists()? {
+        Some(identity(path)?)
+    } else {
+        None
+    };
+    for tab in tabs.as_array().context("missing open documents")? {
+        let Some(id) = tab["id"].as_u64() else {
+            continue;
+        };
+        let mut matched = match (current, tab["revision"].as_str()) {
+            (Some(actual), Some(rev)) => revision_identity(rev)? == actual,
+            _ => false,
+        };
+        for name in tab_paths(tab) {
+            matched = matched || aliases(name, path)?;
+        }
+        if matched {
+            ensure!(
+                found.is_none(),
+                "Ambiguous open sprite. Choose a numeric sprite ID"
+            );
+            found = Some(id);
+        } else {
+            for member in sequence_members(tab)? {
+                ensure!(
+                    !aliases(&member, path)?,
+                    "Open sequence member. Choose a sprite ID with sequence=true and a frame"
+                );
+            }
+        }
     }
+    Ok(found)
 }
 
 pub(crate) fn distinct(left: &Path, right: &Path) -> Result<()> {
@@ -538,11 +636,8 @@ impl Writes {
                 self.protected_ids.insert(revision_identity(revision)?);
             }
             let canonical = tab["resolved"].as_str().map(Path::new);
-            for path in [Some(file), original, canonical]
-                .into_iter()
-                .flatten()
-                .filter(|path| path.is_absolute())
-            {
+            self.protected.extend(sequence_members(tab)?);
+            for path in tab_paths(tab) {
                 if let Some(args) = owner {
                     if let Some(dest) = args["file"].as_str().map(Path::new)
                         && dest != path
@@ -688,6 +783,48 @@ impl Writes {
         publish(&mut products)?;
         Ok((response, staged))
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn missing_paths_keep_macos_filename_equivalence() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let join = |name: &str| d.path().join(name);
+    assert!(aliases(
+        &join("Résumé.png"),
+        &join("Re\u{301}sume\u{301}.png")
+    )?);
+    assert!(aliases(&join("Ä.png"), &join("ä.PNG"))?);
+    assert!(!aliases(&join("Résumé.png"), &join("resume.png"))?);
+    assert!(outside_recovery(&join("ä/file.png"), &join("Ä")).is_err());
+    Ok(())
+}
+
+#[test]
+fn sequence_range_and_live_aliases_are_unambiguous() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path().canonicalize()?;
+    let first = root.join("art-099.png");
+    let next = root.join("art-100.png");
+    let other = root.join("alias.png");
+    fs::write(&first, b"one")?;
+    fs::hard_link(&first, &other)?;
+    let tab = json!({"id":7,"filename":first,"sequenceFrames":3});
+    let tabs = json!([tab]);
+    assert_eq!(live_sprite_id(&tabs, &other)?, Some(7));
+    let both = json!([tab,{"id":8,"filename":other}]);
+    assert!(live_sprite_id(&both, &other).is_err());
+    assert!(live_sprite_id(&tabs, &next).is_err());
+    for n in [100, 101] {
+        assert!(Writes::check_new_outputs(&tabs, &[&root.join(format!("art-{n}.png"))]).is_err());
+    }
+    Writes::check_new_outputs(&tabs, &[&root.join("art-102.png")])?;
+    Writes::check_new_outputs(&json!([{"filename":first,"sequenceFrames":1}]), &[&next])?;
+    Writes::check_new_outputs(
+        &json!([{"filename":root.join("art-099.aseprite"),"frames":3}]),
+        &[&root.join("art-100.aseprite")],
+    )?;
+    Ok(())
 }
 
 #[test]

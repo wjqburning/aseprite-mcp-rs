@@ -172,6 +172,7 @@ impl Editor {
             "image",
             "sprite",
             "fromSprite",
+            "reference",
         ] {
             if let Some(s) = a[key]
                 .as_str()
@@ -192,7 +193,7 @@ impl Editor {
             }
         }
     }
-    async fn open_documents(&self) -> Result<Value> {
+    pub(crate) async fn open_documents(&self) -> Result<Value> {
         Ok(self
             .invoke("list_sprites", "live", &json!({"protect":true}), true)
             .await?["result"]
@@ -267,6 +268,7 @@ impl Editor {
                     | "export_sprite_sheet"
                     | "save_palette"
                     | "save_style"
+                    | "correct_style"
                     | "export_pack"
                     | "preview_animation"
                     | "export_unreal"
@@ -376,7 +378,8 @@ impl Editor {
                 }
                 return self.preview(name, mode, a, None).await;
             }
-            "check_style" | "compare_frames" | "preview_animation" | "analyze_sprite"
+            "check_style" | "derive_style" | "compare_style" | "preview_style"
+            | "correct_style" | "compare_frames" | "preview_animation" | "analyze_sprite"
             | "validate_animation" | "extract_palette" => {
                 return self.inspect(name, mode, &a).await;
             }

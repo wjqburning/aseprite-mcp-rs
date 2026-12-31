@@ -7258,6 +7258,93 @@
           "type": "object",
           "anyOf": [
             {
+              "description": "Infer a reusable profile from composited frames, a tag or the entire reference sprite. Review the observed limits before saving with export_assets.style.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "derive_style"
+                  ]
+                },
+                "frames": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 512,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "sequence": {
+                  "type": "boolean",
+                  "description": "Include numbered sibling images as frames. Default false. Native animations retain all frames."
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "x-handler": "derive_style"
+            },
+            {
+              "description": "Return reference, candidate and difference as one PNG with silhouette and tone metrics. Visually judge proportions, light and outlines separately.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "compare_style"
+                  ]
+                },
+                "reference": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Saved reference sprite or PNG path, read from disk."
+                },
+                "referenceFrame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "Reference frame, default 1."
+                },
+                "frame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "One-based target frame."
+                },
+                "scale": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16,
+                  "description": "Requested review zoom. Large panels shrink automatically. Measurements use original pixels."
+                },
+                "sequence": {
+                  "type": "boolean",
+                  "description": "Include numbered sibling images as frames. Default false. Native animations retain all frames."
+                },
+                "referenceSequence": {
+                  "type": "boolean",
+                  "description": "Read a numbered reference sequence from disk. Default false."
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "reference",
+                "frame"
+              ],
+              "x-handler": "compare_style"
+            },
+            {
               "description": "Compare consecutive ground contacts of a named foot layer. groundY is a zero-based row. travelX is signed expected pixel displacement per frame. Airborne frames break the chain.",
               "type": "object",
               "properties": {
@@ -7344,6 +7431,10 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 128
+                },
+                "sequence": {
+                  "type": "boolean",
+                  "description": "Include numbered sibling images as frames. Default false. Native animations retain all frames."
                 }
               },
               "additionalProperties": false,
@@ -7551,6 +7642,70 @@
         "operation": {
           "type": "object",
           "anyOf": [
+            {
+              "description": "Review original, corrected image and mask. Read canExport and remainingIssues. Pass previewId to export_assets.correct_style.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "style"
+                  ]
+                },
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "JSON style profile path."
+                },
+                "frame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "One-based target frame."
+                },
+                "fixes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "palette",
+                      "outline",
+                      "isolated"
+                    ]
+                  },
+                  "description": "Select RGB palette mapping, inner outline recoloring or isolated pixel removal. Repair preserves allowed singletons."
+                },
+                "scale": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16,
+                  "description": "Requested review zoom. Large panels shrink automatically. Measurements use original pixels."
+                },
+                "sequence": {
+                  "type": "boolean",
+                  "description": "Include numbered sibling images as frames. Default false. Native animations retain all frames."
+                },
+                "strategy": {
+                  "type": "string",
+                  "enum": [
+                    "repair",
+                    "normalize"
+                  ],
+                  "description": "Default repair targets violations only. Normalize enforces all selected operations, even on compliant details."
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "file",
+                "frame",
+                "fixes"
+              ],
+              "x-handler": "preview_style"
+            },
             {
               "description": "Preview the patch between baseFrame and sourceFrame to selected frames on one layer. The rectangle is in source canvas coordinates. Align via a named anchor. Skip missing anchors, linked cels and pixels diverging from the base.",
               "type": "object",
@@ -8213,6 +8368,76 @@
         "operation": {
           "type": "object",
           "anyOf": [
+            {
+              "description": "Save a new flattened PNG after preview.style. Repeat the reviewed settings. Changed inputs require a fresh preview.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "correct_style"
+                  ]
+                },
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "JSON style profile path."
+                },
+                "frame": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "One-based target frame."
+                },
+                "fixes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "palette",
+                      "outline",
+                      "isolated"
+                    ]
+                  },
+                  "description": "Select RGB palette mapping, inner outline recoloring or isolated pixel removal. Repair preserves allowed singletons."
+                },
+                "out": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "New .png destination. Existing files are refused."
+                },
+                "sequence": {
+                  "type": "boolean",
+                  "description": "Include numbered sibling images as frames. Default false. Native animations retain all frames."
+                },
+                "strategy": {
+                  "type": "string",
+                  "enum": [
+                    "repair",
+                    "normalize"
+                  ],
+                  "description": "Default repair targets violations only. Normalize enforces all selected operations, even on compliant details."
+                },
+                "previewId": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "ID from the matching preview.style result."
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "file",
+                "frame",
+                "fixes",
+                "out",
+                "previewId"
+              ],
+              "x-handler": "correct_style"
+            },
             {
               "description": "Publish a new game asset directory with PNG atlases, JSON descriptors and manifest.json. Top-level sprite is the primary asset. Extra disk paths use Batch. Select generic (default), Godot 4 or Unity.",
               "type": "object",

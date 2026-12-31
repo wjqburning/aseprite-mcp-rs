@@ -2069,6 +2069,13 @@ def main():
             passed = c.passed - {"mcp_lazy_lifetime"}
             operations = c.operations - {"mcp_lazy_lifetime"}
             print(f"Batch and setup passed for {len(passed)} tools")
+        from style import run as check_style
+        style_root = root / "style-checks"
+        style_root.mkdir()
+        with session(binary, style_root, False) as c:
+            check_style(c, style_root, "batch", 1, None, binary)
+            passed.update(c.passed)
+            operations.update(c.operations)
         if opts.live:
             with session(binary, root, True) as c:
                 state = c.call("get_status")
@@ -2097,8 +2104,8 @@ def main():
                 if "operation" not in schema["properties"]:
                     routes[t["name"]] = schema.get("x-handler", t["name"])
             handlers = {routes[key] for key in operations}
-            assert len(handlers) == 99 and handlers == set(routes.values()), sorted(set(routes.values()) - handlers)
-            print("Verified 99 distinct operations and two safe rejection paths")
+            assert len(handlers) == 103 and handlers == set(routes.values()), sorted(set(routes.values()) - handlers)
+            print("Verified 103 distinct operations and two safe rejection paths")
         print("Verified", len(passed), "distinct tools:", ", ".join(sorted(passed)))
 
 

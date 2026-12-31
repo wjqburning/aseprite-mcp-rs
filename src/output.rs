@@ -18,7 +18,7 @@ pub(crate) fn make_private(path: &Path) -> Result<()> {
         fs::Permissions::from_mode(0o600),
     )?)
 }
-fn new_file(path: &Path) -> Result<()> {
+pub(crate) fn new_file(path: &Path) -> Result<()> {
     #[cfg(windows)]
     windows::check_path(path)?;
     match path.symlink_metadata() {

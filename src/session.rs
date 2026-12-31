@@ -122,6 +122,7 @@ struct Document {
     handle: String,
     id: u64,
     source: Option<writes::Source>,
+    sequence_frames: Option<u64>,
     review: Option<Review>,
     draft: PathBuf,
     draft_version: Option<writes::Stamp>,
@@ -358,7 +359,8 @@ impl Session {
                 .map(|s| (Some(d.id), s))
                 .chain(d.conflicts.iter().map(|s| (None, s)))
             {
-                tabs.push(json!({"id":id,"filename":source.file,"resolved":source.resolved,"revision":source.revision}));
+                tabs.push(json!({"id":id,"filename":source.file,"resolved":source.resolved,"revision":source.revision,
+                    "sequenceFrames":id.and(d.sequence_frames)}));
             }
             tabs.push(json!({"filename":d.draft,"revision":d.draft_version.as_ref().map(writes::Stamp::revision)}));
         }
@@ -423,6 +425,9 @@ impl Session {
             a["sprite"] == doc.handle,
             "missing or stale session handle; pass the handle as sprite"
         );
+        if matches!(name, "preview_style" | "correct_style") {
+            a["styleSession"] = json!(doc.handle);
+        }
         a["sprite"] = json!(doc.id);
         let conflicted = !doc.conflicts.is_empty();
         if conflicted {
@@ -607,6 +612,7 @@ impl Session {
                 id,
                 review: (a["draft"] == true).then_some(Review { id: None }),
                 source: source.take(),
+                sequence_frames: reply["sequenceFrames"].as_u64(),
                 draft_version: None,
                 conflicts: Default::default(),
                 recovery_error: None,
@@ -623,6 +629,7 @@ impl Session {
         let saved = name == "save_sprite" && a["copy"] != true;
         if saved {
             doc.source = Some(source.context("missing published revision")?);
+            doc.sequence_frames = None;
             doc.conflicts.clear();
             if doc.review.is_some() {
                 if a["reviewId"].is_null() {
@@ -816,6 +823,7 @@ mod tests {
             handle: "ase-session-example".into(),
             review: None,
             source: None,
+            sequence_frames: None,
             draft_version: writes::stamp(&draft)?,
             conflicts: Default::default(),
             draft: draft.clone(),
