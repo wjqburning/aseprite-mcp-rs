@@ -197,16 +197,16 @@ impl Target {
     }
 }
 
-// A moved file can still have an open tab. Resolve directory aliases even
-// when the final component no longer exists.
+// Recovery directories and parents of moved tabs may both be missing.
+// Resolve the longest existing prefix so aliases keep the same base.
 fn resolved(path: &Path) -> PathBuf {
     if let Ok(p) = path.canonicalize() {
         return p;
     }
-    if let (Some(dir), Some(file)) = (path.parent(), path.file_name())
-        && let Ok(dir) = dir.canonicalize()
-    {
-        return dir.join(file);
+    for dir in path.ancestors().skip(1) {
+        if let Ok(base) = dir.canonicalize() {
+            return base.join(path.strip_prefix(dir).expect("ancestor is a path prefix"));
+        }
     }
     path.to_owned()
 }
@@ -956,6 +956,12 @@ fn protect_moved_tab_through_directory_alias() -> Result<()> {
     }
     let tabs = json!([{"filename":dir.path().join("moved.png")}]);
     let recovery = dir.path().join("recovery");
+    // Neither the reserved directory nor the output's parent exists yet.
+    let nested = link.join("recovery").join("new").join("draft.aseprite");
+    assert!(outside_recovery(&nested, &recovery).is_err());
+    outside_recovery(&link.join("recovery-copy/new/draft.aseprite"), &recovery)?;
+    assert!(aliases(&nested, &recovery.join("new/draft.aseprite"))?);
+    assert!(!recovery.exists());
     fs::create_dir(&recovery)?;
     assert!(outside_recovery(&link.join("recovery").join("draft.aseprite"), &recovery).is_err());
     outside_recovery(&link.join("recovery-copy.aseprite"), &recovery)?;

@@ -7,6 +7,7 @@
 - Detect foot sliding and preview timing repairs. Mirror missing directions from tagged animations and propagate local fixes to matching pixels using named anchors. Preserve indexed colors, frame timing, tags and event data when editing animations.
 - Export a fresh asset directory with a manifest, sprites and clips for Godot 4, Unity 6 or a custom importer. Unity packs include an editor importer. Existing Paper2D export remains available.
 - Guard Live operations with document and context revisions. Track writes by `requestId` and cancel queued work. Check the result of a running write before retrying it.
+- Resolve directory aliases even when several parent directories are missing, so recovery paths and moved documents stay protected.
 - Select tool groups with `--tools`. The default still exposes all 42 tool names and six skills. The Live bridge remains at 0.2.0.
 - Automate Homebrew and MCP Registry updates from verified GitHub release assets.
 
