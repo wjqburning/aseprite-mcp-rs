@@ -38,7 +38,7 @@ Use a disposable copy of `example.aseprite` for these examples. On Batch, Sessio
 
 - `draw`, `remove_content`, all 12 `edit_*` tools and `apply_batch` support feedback within their usual backend limits. Text measurement, read-only batches and selection actions `copy`, `copy_merged` and `new_sprite` are excluded. Batch steps cannot override feedback.
 - `preview` adds a PNG image block. `maxSize` sets its longest side limit (64–2048 px, default 512). `stats` and `validate` use the same original visible composite, up to 8 megapixels. Checks cover empty frames, isolated pixels, timing and off-canvas cels. Use `analyze_frames` for comparisons across frames.
-- The final text block contains `result`, `editApplied`, `feedback` and any save or recovery information. If `feedback.ok` is false, **do not repeat the edit**. Read `feedback.error` and inspect the frame separately. Invalid request shapes fail before editing. A failed batch step rolls back the transaction.
+- The final text block contains `result`, `editApplied`, `feedback` and any save or recovery information. If `feedback.ok` is false, **do not repeat the edit**. Keep successful outputs, including any new preview ID. Read `feedback.error` and `feedback.errors` keyed by failed output or shared `capture`. Inspect missing results separately. Invalid request shapes fail before editing. A failed batch step rolls back the transaction.
 - Omitting `feedback` preserves the original response. Batch still saves by default. With `save:false`, feedback shows the temporary canvas before it disappears. Live and Session still require explicit saves.
 
 ## Batch edits and animation checks

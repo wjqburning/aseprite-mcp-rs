@@ -741,13 +741,19 @@ function MCP.layer_info(l, index, path)
   return info
 end
 
-function MCP.cel_info(c)
+local function cel_properties(c)
   local info = {
-    layer = MCP.layer_path(c.layer), frame = c.frameNumber, bounds = rect_out(c.bounds),
-    opacity = c.opacity, zIndex = c.zIndex, imageId = c.image.id,
+    frame = c.frameNumber, bounds = rect_out(c.bounds),
+    opacity = c.opacity, zIndex = c.zIndex,
     data = nonempty(c.data), properties = props_out(c),
   }
   if c.color and c.color.alpha > 0 then info.color = MCP.color_out(c.color) end
+  return info
+end
+
+function MCP.cel_info(c)
+  local info = cel_properties(c)
+  info.layer, info.imageId = MCP.layer_path(c.layer), c.image.id
   -- Linked cels share one image.
   local linked = {}
   for _, other in ipairs(c.layer.cels) do
@@ -851,10 +857,12 @@ end
 
 function MCP.sprite_summary(s)
   local query = MCP.ctx.query
+  local conflict = documents[s.id] and documents[s.id].conflict or nil
   return {
     id = s.id, filename = s.filename, width = s.width, height = s.height,
     colorMode = color_mode_name(s.colorMode), frames = #s.frames,
-    layers = #walk_layers(s, {}), modified = s.isModified, hasFile = s.hasAssociatedFile,
+    layers = #walk_layers(s, {}), modified = conflict ~= nil or s.isModified, hasFile = s.hasAssociatedFile,
+    saveConflict = conflict and true or nil,
     active = (query and query.active == s) or (not query and app.sprite == s) or nil,
   }
 end
@@ -1222,6 +1230,11 @@ local function save_document(spr, file, field, copy)
   if path ~= file then expect_files(file, #spr.frames) end
   local ext = app.fs.fileExtension(file):lower()
   if ext == "ase" or ext == "aseprite" then native_document(spr) end
+  if documents[spr.id] and documents[spr.id].conflict then
+    if copy or MCP.ctx.args.overwrite or MCP.ctx.revision or (ext ~= "ase" and ext ~= "aseprite") then
+      fail("Save conflict. Save to a new native file without copy or overwrite")
+    end
+  end
   if copy then return spr:saveCopyAs(path) end
   -- Staged frame sequences are rejected by Rust after validating all output names.
   if ext ~= "ase" and ext ~= "aseprite" and not (ext == "png" and flat_png(spr)) and
@@ -1251,6 +1264,16 @@ local function save_document(spr, file, field, copy)
   return ok
 end
 
+-- Keep unverified saves with the Live document across bridge disconnects.
+local function pin_source(conflict, source)
+  if source and source.file then
+    for _,pin in ipairs(conflict.pins) do
+      if pin.file == source.file and pin.revision == source.revision and pin.resolved == source.resolved then return end
+    end
+    conflict.pins[#conflict.pins+1] = source
+  end
+end
+
 -- saveAs is the editor's API for moving the undo history's saved position.
 -- Rust calls this only after all destinations have been verified and written.
 handler("finish_save", false, function(a)
@@ -1259,6 +1282,17 @@ handler("finish_save", false, function(a)
   if not p or a.token ~= p.token then fail("Live document changed during save") end
   local spr = resolve_sprite(p.id)
   if spr.filename ~= p.previous then fail("Live document renamed during save") end
+  local conflict
+  if MCP.mode == "live" and (not a.abort or (a.conflict and a.conflict.file)) then
+    local doc = documents[p.id] or {}
+    conflict = doc.conflict or {pins={}}
+    conflict.token = p.token
+    pin_source(conflict,doc.source or {file=p.previous})
+    pin_source(conflict,a.source or a.conflict)
+    pin_source(conflict,a.observed)
+    doc.conflict = conflict
+    documents[p.id] = doc
+  end
   if a.abort then
     discard_created(p.created)
     return {cancelled=true}
@@ -1266,7 +1300,22 @@ handler("finish_save", false, function(a)
   local path = app.fs.joinPath(a.dir,app.fs.fileName(p.file))
   if spr:saveAs(path) == false or spr.isModified then fail("Could not finalize save") end
   spr.filename = p.file
-  remember(spr, {file=p.file, revision=a.revision}, app.fs.fileExtension(p.file):lower() == "png")
+  remember(spr, a.source, app.fs.fileExtension(p.file):lower() == "png")
+  documents[p.id].conflict = conflict
+  return MCP.sprite_summary(spr)
+end)
+
+handler("confirm_save", false, function(a)
+  local spr = resolve_sprite(a.sprite)
+  local doc = documents[spr.id]
+  if not doc or not doc.conflict or doc.conflict.token ~= a.token then
+    fail("Live save confirmation expired")
+  end
+  if a.confirmed then
+    doc.conflict = nil
+  else
+    pin_source(doc.conflict,a.observed)
+  end
   return MCP.sprite_summary(spr)
 end)
 
@@ -1317,6 +1366,9 @@ function MCP.dispatch(reqText)
   if ok2 and args.feedback then
     local captured, data = pcall(MCP.inspect_frames, MCP.ctx.target, args.feedback)
     if captured then resp.capture = data else resp.captureError = tostring(data) end
+  end
+  if ok2 and MCP.mode == "live" and MCP.ctx.target and MCP.ctx.target.isValid then
+    resp.previewDocument = MCP.ctx.target.id
   end
 
   -- Batch mode works on files: write back sprites that a mutating tool touched.
@@ -1502,10 +1554,20 @@ end)
 
 handler("list_sprites", false, function(a)
   local res = {}
-  for i, s in ipairs(app.sprites) do
-    res[i] = MCP.sprite_summary(s)
-    local source = documents[s.id] and documents[s.id].source
-    if a.protect and source then res[i].original = source.file end
+  for _, s in ipairs(app.sprites) do
+    local info = MCP.sprite_summary(s)
+    res[#res+1] = info
+    local doc = documents[s.id]
+    if a.protect and doc then
+      if doc.source then
+        info.original, info.revision, info.resolved = doc.source.file, doc.source.revision, doc.source.resolved
+      end
+      if doc.conflict then
+        for _,src in ipairs(doc.conflict.pins) do
+          res[#res+1] = {filename=src.file, resolved=src.resolved, revision=src.revision}
+        end
+      end
+    end
   end
   return json.array(res)
 end)
@@ -1579,6 +1641,9 @@ end)
 
 handler("close_sprite", false, function(a)
   local spr = MCP.sprite(a.sprite)
+  if documents[spr.id] and documents[spr.id].conflict and not a.discardChanges then
+    fail("Save conflict. Save to a new native file or explicitly discard changes")
+  end
   if (spr.isModified or (MCP.mode == "session" and not spr.hasAssociatedFile)) and not a.discardChanges then
     fail("Sprite has unsaved changes; pass save=true or discardChanges=true")
   end
@@ -3618,6 +3683,160 @@ local function same_table(left,right)
   return true
 end
 
+-- Reuse two bounded RGB buffers for the whole timeline. A large canvas
+-- is compared tile by tile, including the final partial row and column.
+local function frame_comparator(old, current)
+  local w, h = math.min(old.width,2048), math.min(old.height,2048)
+  local left, right = Image(w,h,ColorMode.RGB), Image(w,h,ColorMode.RGB)
+  return function(i)
+    for y=0,old.height-1,h do
+      for x=0,old.width-1,w do
+        local offset = Point(-x,-y)
+        left:clear()
+        right:clear()
+        left:drawSprite(old,i,offset)
+        right:drawSprite(current,i,offset)
+        if not left:isEqual(right) then return false end
+      end
+    end
+    return true
+  end
+end
+
+-- Image:isEqual ignores RGB under zero alpha. Compare stored pixels in
+-- bounded strips, excluding padding at the end of each row.
+local function same_pixels(l,r)
+  if l.width ~= r.width or l.height ~= r.height or l.colorMode ~= r.colorMode then return false end
+  local width = l.width*l.bytesPerPixel
+  local rows = math.max(1,4194304//width)
+  for y=0,l.height-1,rows do
+    local a,b = l,r
+    if rows < l.height then
+      local rect = Rectangle(0,y,l.width,math.min(rows,l.height-y))
+      a,b = Image(l,rect),Image(r,rect)
+    end
+    local x,z = a.bytes,b.bytes
+    if x ~= z then
+      if a.rowStride == width and b.rowStride == width then return false end
+      for n=0,a.height-1 do
+        local u,v = n*a.rowStride,n*b.rowStride
+        if x:sub(u+1,u+width) ~= z:sub(v+1,v+width) then return false end
+      end
+    end
+  end
+  return true
+end
+
+local function same_cels(a,b)
+  if not a or not b or a.isGroup or b.isGroup then
+    return (not a or a.isGroup or #a.cels == 0) and (not b or b.isGroup or #b.cels == 0)
+  end
+  local left, right = a.cels, b.cels
+  if #left ~= #right then return false end
+  -- Image IDs are local to each document. Compare the first frame of
+  -- each linked group instead of comparing the IDs themselves.
+  local seenLeft, seenRight = {}, {}
+  for i,c in ipairs(left) do
+    local d = right[i]
+    if not same_table(cel_properties(c),cel_properties(d)) then return false end
+    local l,r = c.image,d.image
+    if seenLeft[l.id] ~= seenRight[r.id] then return false end
+    if not seenLeft[l.id] then
+      if not same_pixels(l,r) then return false end
+      seenLeft[l.id],seenRight[r.id] = i,i
+    end
+  end
+  return true
+end
+
+local function layer_delta(index,before,after,cels)
+  local keys,fields,omitted = {},json.array({}),json.array({})
+  for k in pairs(before or {}) do keys[k] = true end
+  for k in pairs(after or {}) do keys[k] = true end
+  for k in pairs(keys) do
+    if k ~= "index" and not same_table((before or {})[k],(after or {})[k]) then
+      fields[#fields+1] = k
+    end
+  end
+  table.sort(fields)
+  local function summary(layer)
+    if not layer then return json.null end
+    return {name=#layer.name<=512 and layer.name or nil,visible=layer.visible,
+            type=layer.type,celCount=layer.celCount}
+  end
+  local left,right = summary(before),summary(after)
+  local function large(v) return type(v)=="string" and #v>512 end
+  for _,k in ipairs(fields) do
+    local a,b = (before or {})[k],(after or {})[k]
+    if k=="properties" or large(a) or large(b) then
+      omitted[#omitted+1] = k
+    else
+      if before then left[k] = a == nil and json.null or a end
+      if after then right[k] = b == nil and json.null or b end
+    end
+  end
+  return {index=index,before=left,after=right,celsChanged=cels,changedFields=fields,omittedFields=omitted}
+end
+
+-- A stack position is not a stable layer identity. Report both sides of
+-- each changed position instead of guessing whether a layer was renamed.
+local function layer_changes(old,current)
+  local left,right = walk_layers(old,{}),walk_layers(current,{})
+  local changes,count = json.array({}),0
+  for i=1,math.max(#left,#right) do
+    local a,b = left[i],right[i]
+    local before = a and MCP.layer_info(a.layer,i,a.path)
+    local after = b and MCP.layer_info(b.layer,i,b.path)
+    local cels = not same_cels(a and a.layer,b and b.layer)
+    if cels or not same_table(before,after) then
+      count = count+1
+      if count <= 64 then
+        changes[#changes+1] = layer_delta(i,before,after,cels)
+      end
+    end
+  end
+  return {before=#left,after=#right,count=count,entries=changes,truncated=count>#changes}
+end
+
+local function same_palettes(a,b)
+  local left,right = a.palettes,b.palettes
+  if #left ~= #right then return false end
+  -- The Palettes userdata throws on the extra lookup made by ipairs.
+  for i=1,#left do
+    local p,q = left[i],right[i]
+    if #p ~= #q or p.frameNumber ~= q.frameNumber then return false end
+    for j=0,#p-1 do
+      if p:getColor(j).rgbaPixel ~= q:getColor(j).rgbaPixel then return false end
+    end
+  end
+  return true
+end
+
+-- Compare tile user data in place, without retaining a table per tile.
+local function same_tile_metadata(old,current)
+  if #old.tilesets ~= #current.tilesets then return false end
+  for i=1,#old.tilesets do
+    local a,b = old.tilesets[i],current.tilesets[i]
+    if #a ~= #b then return false end
+    for index=0,#a-1 do
+      local l,r = a:tile(index),b:tile(index)
+      if (l == nil) ~= (r == nil) then return false end
+      if l and (l.data ~= r.data or not same_table(props_out(l),props_out(r))) then return false end
+    end
+  end
+  return true
+end
+
+local function snapshot_metadata(s)
+  local out = {mode=color_mode_name(s.colorMode),transparent=s.transparentColor,
+    pixelRatio=size_out(s.pixelRatio),grid=rect_out(s.gridBounds),uuids=s.useLayerUuids,
+    data=nonempty(s.data),properties=props_out(s),slices={},tilesets={}}
+  if s.color then out.color = MCP.color_out(s.color) end
+  for i,v in ipairs(s.slices) do out.slices[i] = MCP.slice_info(v) end
+  for i,v in ipairs(s.tilesets) do out.tilesets[i] = MCP.tileset_info(v,i) end
+  return out
+end
+
 handler("snapshot", false, function(a)
   if a.action=="create" then
     local src = MCP.sprite(a.sprite)
@@ -3628,15 +3847,15 @@ handler("snapshot", false, function(a)
   local current = a.action=="compare" and MCP.sprite(a.sprite)
   local old = MCP.sprite(a.file)
   if a.action=="restore" then return {frames=#old.frames} end
-  local length = math.max(#old.frames,#current.frames)
-  if length>512 then fail("Compare supports up to 512 frames") end
+  local left,right = old.frames,current.frames
+  local length = math.max(#left,#right)
   local resized = old.width~=current.width or old.height~=current.height
-  if not resized then check_size(length*old.width*old.height) end
+  local equal = not resized and frame_comparator(old,current)
   local diff, timing = json.array({}), json.array({})
   for i=1,length do
-    local absent = i>#old.frames or i>#current.frames
-    if absent or resized or not MCP.render(old,i):isEqual(MCP.render(current,i)) then diff[#diff+1]=i end
-    if absent or old.frames[i].duration~=current.frames[i].duration then timing[#timing+1]=i end
+    local absent = i>#left or i>#right
+    if absent or resized or not equal(i) then diff[#diff+1]=i end
+    if absent or left[i].duration~=right[i].duration then timing[#timing+1]=i end
   end
   local function tags(s)
     local out = {}
@@ -3644,6 +3863,12 @@ handler("snapshot", false, function(a)
     return out
   end
   return {changedFrames=diff, timingChanges=timing, canvasChanged=resized,
+          layerChanges=layer_changes(old,current),
+          paletteChanged=not same_palettes(old,current),
+          metadataChanged=not same_table(snapshot_metadata(old),snapshot_metadata(current))
+            or not same_tile_metadata(old,current),
+          limitations=json.array({"Layer entries compare stack positions, up to 64 changes. Names over 512 bytes are omitted.",
+            "Tile artwork, color profiles and private extension properties are not fully compared."}),
           anchorsChanged=not same_table(read_track(old,anchorTrack),read_track(current,anchorTrack)),
           eventsChanged=not same_table(read_track(old,eventTrack),read_track(current,eventTrack)),
           tagsChanged=not same_table(tags(old),tags(current)),
@@ -3749,6 +3974,7 @@ end)
 -- Renders frames to a PNG strip at a.out (the MCP server upscales it for viewing).
 handler("render", false, function(a)
   local spr = MCP.sprite(a.sprite)
+  if MCP.mode == "live" then MCP.ctx.target = spr end
   local layer = a.layer ~= nil and MCP.layer(spr, a.layer) or nil
   local list = MCP.frame_list(spr, a)
   if #list > 64 then fail("At most 64 frames per preview") end

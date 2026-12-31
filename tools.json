@@ -6090,7 +6090,7 @@
               "x-handler": "properties"
             },
             {
-              "description": "Compare with a native checkpoint (file required), or review a session draft against its original (omit file). Show the user the changes before using the one-use reviewId. Hidden layers and other metadata may also change.",
+              "description": "Compare with a native checkpoint (file required), or review a session draft against its original (omit file). Check layerChanges for stored pixels, changedFields and omittedFields even when no visible frames changed. Show changes, paletteChanged, metadataChanged and limitations before using the one-use reviewId.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -7291,7 +7291,7 @@
                 "delta": {
                   "type": "string",
                   "pattern": "^(start|[0-9a-f]{32})$",
-                  "description": "For clients able to reconstruct PNGs. Use start, then delta.id with the same sprite and single frame. Replace patch bounds including alpha. Unchanged returns text only."
+                  "description": "For clients able to reconstruct PNGs. Use start, then delta.id with the same sprite and single frame. Omit layer for a composite or specify a nonblank layer. Replace patch bounds including alpha. Unchanged returns text only."
                 },
                 "layer": {
                   "anyOf": [

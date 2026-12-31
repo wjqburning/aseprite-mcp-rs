@@ -107,6 +107,8 @@ Windows 下会依次查找 Program Files 中的 Aseprite 和默认 Steam 目录�
 
 实时保存会先生成副本，所有目标文件都写入后，Aseprite 再通过一次临时保存更新画布的保存状态。这会额外占用临时空间。如果期间画布内容发生变化，服务会提示文件已写入，并保留新修改的未保存状态。
 
+Live 返回 `saveConflict` 时，请保留标签页并另存到全新的原生文件。重连后 MCP 仍会阻止普通关闭，直到另存成功或明确放弃修改。通过符号链接打开时会同时保护链接名、实际路径和文件身份。多文件导出回滚时会保留外部修改过的文件，错误消息中会列出保留的备份路径。
+
 - 可编辑原稿请保存为 `.aseprite` 或 `.ase`。单帧、单个可见图层且图层不透明度为 100% 的普通 PNG 仍可直接修改像素。保存会合并图层或丢失编辑信息时，请另存为新的原生文件。只需要合成图时，用 `export_assets` 或 `save_sprite` 加 `copy=true`，写到其他路径。`close_sprite(save=true)` 保存失败会保留画布。
 - 桥接已连接时，批处理不能覆盖已打开的文档。离线批处理无法查看编辑器标签页。实时保存会核对 MCP 打开或上次保存时记录的磁盘版本。文件已变化、已删除或缺少版本记录（如手动打开的画布）时，请另存到新的 `.aseprite` 路径，再对比两份文件。检查依据包括文件标识、大小和时间戳，无法阻止其他程序同时写入。
 - 标签页改名后，成功保存前仍校验原始磁盘版本。实时导出和跨画布复制只关闭本次临时打开且未修改的输入。
@@ -148,6 +150,8 @@ Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tok
 
 ## 草稿审阅和增量 PNG（未发布）
 
+图块的公开属性和数据变化会计入 `metadataChanged`。Live 重新打开相同路径的文档时，独立预览和编辑反馈都会重新发送完整预览图。
+
 用同一条 MCP 连接，从磁盘上最后保存的原稿创建独立的 Session 画布。Live 标签页里的未保存内容不会进入草稿。下面依次用返回的 handle 和 reviewId 替换 H、R。
 
 ```json
@@ -157,7 +161,7 @@ Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tok
 {"name":"inspect_metadata","arguments":{"backend":"session","sprite":"H","operation":{"kind":"snapshot_diff","action":"review"}}}
 ```
 
-向用户展示原稿路径、预览图和可见画面、帧时长、画布、标签、锚点、事件的变化。单独检查相关图层，合成结果相同也可能存在隐藏内容或其他元数据的变化。审阅沿用快照对比的限制，最多 512 帧。等待用户选择替换整个原稿、另存或放弃。
+向用户展示原稿路径、预览图和可见画面、帧时长、画布、标签、锚点、事件的变化。还要检查 `layerChanges`（含隐藏图层的图块）、`paletteChanged`、`metadataChanged` 和 `limitations`。图层按堆叠位置比较。`celsChanged` 会反映全透明像素下保存的 RGB 变化。`changedFields` 列出变动的图层字段，`omittedFields` 标出需单独查看的属性和过长的值。遇到列表截断或省略名称时，单独检查相关图层。图块集里的图像、色彩配置和扩展私有属性不在完整比较范围内。快照比较和审阅都按块扫描整个时间轴，完成审阅才签发 ID。导出和创建快照会保留 ID。等待用户选择替换整个原稿、另存或放弃。
 
 用户明确同意用这一版替换原稿后，再调用
 
@@ -167,6 +171,8 @@ Rust 服务使用 MCP Rust SDK（rmcp）、yaml_serde、jsonschema、Tokio、tok
 
 - **写回**会立即执行。客户端或 Agent 负责在会话中取得同意，服务端校验审阅版本，无法独立核实人工同意。继续编辑、撤销、重新审阅、关闭或断开会话都会使旧编号失效。使用有效编号发起写回后，即使遇到冲突也需重新审阅。启用 Live 时，需保持连接并关闭原稿标签页。纯无头环境（端口 0）无法检查其他编辑器，请自行核对未保存内容。
 - **另存**时用 `save_sprite` 指定全新的原生文件路径，省略 `reviewId`，后续按普通文档编辑。仍会检查版本冲突、别名、恢复文件和打开的标签页。外部修改过原稿时，先另存，再比较两个版本。
-- **放弃**时用 `close_sprite` 并指定 `discardChanges:true`。断连后先核对磁盘和 `get_status.session.recoveryFiles`，已发送的写回可能已经完成。恢复副本只保留作品，恢复到新路径无法继承审阅编号。
+- **放弃**时用 `close_sprite` 并指定 `discardChanges:true`。若保存确认期间文件发生变化，保留恢复副本并将画布另存到新路径。断连后先核对磁盘和 `get_status.session.recoveryFiles`，已发送的写回可能已经完成。恢复副本只保留作品，恢复到新路径无法继承审阅编号。
 
-能拼接 PNG 的客户端可在 `preview` 中指定 sprite、单帧、`kind:"png"` 和 `operation.delta:"start"`，也可在编辑时使用含预览的 `feedback.delta:"start"`。保存解码图像，下次传回 `delta.id`，编辑响应中该字段位于 `feedback.preview` 下。full 替换整图，patch 要先核对 base，再按从零开始的显示像素 bounds 覆盖全部 RGBA 字节，包括透明像素。unchanged 仅返回文本。每次都更新编号。丢包时单独请求 start 预览，切勿重放编辑。每条连接保留一张基图，60 秒过期。目标或显示参数变化时重新返回完整图。默认仍发完整图。见[测量方法](benchmark.zh-CN.md)。
+若 `get_status.session.saveConflict` 为真，先检查 `conflictFiles`。当前连接会继续保护原稿和另存目标，包括改名后的文件和硬链接。请保留恢复副本，另存到全新原生文件或明确放弃。重新审阅无法解除这种冲突。
+
+增量预览需要指定非空图层，预览合成图时省略 `layer`。能拼接 PNG 的客户端可在 `preview` 中指定 sprite、单帧、`kind:"png"` 和 `operation.delta:"start"`，也可在编辑时使用含预览的 `feedback.delta:"start"`。保存解码图像，下次传回 `delta.id`，编辑响应中该字段位于 `feedback.preview` 下。full 替换整图，patch 要先核对 base，再按从零开始的显示像素 bounds 覆盖全部 RGBA 字节，包括透明像素。unchanged 仅返回文本。每次都更新编号。丢包时单独请求 start 预览，切勿重放编辑。每条连接保留一张基图，60 秒过期。目标或显示参数变化时重新返回完整图。默认仍发完整图。见[测量方法](benchmark.zh-CN.md)。

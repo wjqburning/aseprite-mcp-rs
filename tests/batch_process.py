@@ -91,6 +91,42 @@ class BatchProcess(unittest.TestCase):
         self.assertEqual((self.folder / "session-log").read_text().splitlines(),
                          ["ping", "open_sprite"] * 4)
 
+    def test_repeated_replacement_during_save_as_confirmation(self):
+        (self.folder / "scenario").write_text("session_conflict")
+        (self.folder / "resume").touch()
+        canvas = (ROOT / "docs/assets/moonrun.aseprite").read_bytes()
+        (self.folder / "canvas.aseprite").write_bytes(canvas)
+        original = self.folder / "input.aseprite"
+        original.write_bytes(b"original")
+        with self.server() as c:
+            h = c.call("open_sprite", backend="session", file=str(original))["handle"]
+            target = dict(backend="session", sprite=h)
+            paths = [original]
+            for i in range(20):
+                path = self.folder / f"target-{i}.aseprite"
+                paths.append(path)
+                (self.folder / "external").write_bytes(b"external")
+                with self.assertRaisesRegex(RuntimeError, "during save confirmation"):
+                    c.call("save_sprite", **target, file=str(path))
+                status = c.call("get_status")["session"]
+                self.assertTrue(status["saveConflict"])
+                self.assertEqual(Path(status["file"]),path)
+                self.assertCountEqual(list(map(Path,status["conflictFiles"])),paths)
+                info = c.call("inspect_sprite", **target, operation={"kind":"info"})
+                self.assertTrue(info["saveConflict"] and info["modified"])
+                with self.assertRaisesRegex(RuntimeError, "Save conflict"):
+                    c.call("close_sprite", **target)
+                for protected in [original,paths[1],path]:
+                    with self.assertRaisesRegex(RuntimeError, "open sprite"):
+                        c.call("export_assets", **target, operation=dict(kind="image",file=str(protected)))
+            fresh = self.folder / "safe.aseprite"
+            c.call("save_sprite", **target, file=str(fresh))
+            self.assertFalse(c.call("get_status")["session"]["saveConflict"])
+            self.assertEqual(fresh.read_bytes(), canvas)
+            self.assertEqual(original.read_bytes(), b"original")
+            for path in paths[1:]:
+                self.assertEqual(path.read_bytes(), b"external")
+
     def test_cancel_during_session_save(self):
         (self.folder / "scenario").write_text("session_cancel")
         with self.server() as c:

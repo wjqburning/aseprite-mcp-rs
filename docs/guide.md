@@ -107,6 +107,8 @@ The server stages images, sprite sheets, palettes, selection masks and clipboard
 
 Live saves render a copy first. Only after publication does Aseprite mark the document saved, using a second private save. This requires extra temporary space. If the document changes between these steps, the server reports that the files were written and leaves the newer edits unsaved.
 
+If Live reports `saveConflict`, keep the tab open and save to a fresh native file. The MCP blocks ordinary close across bridge reconnects until that save succeeds or you explicitly discard the canvas. Opening through a symbolic link pins the link name, resolved path and file identity. During a multi-file rollback, externally changed outputs are left in place. Check the error for retained backup paths.
+
 - Save editable artwork as `.aseprite` or `.ase`. Plain single-frame PNGs with one visible, opaque layer still support pixel edits. If a save would flatten layers or discard editable data, save to a new native file. To flatten intentionally, use `export_assets` or `save_sprite` with `copy=true` and a different path. A failed `close_sprite(save=true)` leaves the document open.
 - While the bridge is connected, batch writes cannot replace an open document. Offline batch processes cannot see editor tabs. Live saves check the disk version recorded when MCP opened or last saved the file. If that version is unknown (for example, a tab opened manually), changed or missing, save to a new `.aseprite` path and compare both versions. These checks use file identity, size and timestamps. They do not lock out other applications.
 - Renaming a tab keeps the original disk version check until a successful save. Live exports and cross-document copies close only temporary, unchanged inputs.
@@ -148,6 +150,8 @@ The tool definitions were adapted from [shin2344234/aseprite-mcp 0.1.1](https://
 
 ## Draft review and incremental PNGs (unreleased)
 
+Public tile properties and tile data participate in `metadataChanged`. Reopening a Live document at the same path resets the preview baseline, including for edit feedback.
+
 Start from the last saved native file on disk. The Session worker owns an independent canvas. An unsaved Live tab stays separate. Use the same MCP connection throughout. Replace H and R with the returned handle and reviewId.
 
 ```json
@@ -157,7 +161,7 @@ Start from the last saved native file on disk. The Session worker owns an indepe
 {"name":"inspect_metadata","arguments":{"backend":"session","sprite":"H","operation":{"kind":"snapshot_diff","action":"review"}}}
 ```
 
-Show the user the original path, previews and changes to visible frames, timing, canvas, tags, anchors and events. Inspect affected layers separately. Hidden content and other metadata can change even if the composite matches. Review inherits the snapshot comparison limits, including 512 frames. Wait for the user to choose whether to replace the whole original, save separately or discard.
+Show the user the original path, previews and changes to visible frames, timing, canvas, tags, anchors and events. Also check `layerChanges` (including hidden cels), `paletteChanged`, `metadataChanged` and `limitations`. Layer entries compare stack positions. Check `celsChanged` for stored pixels including RGB under zero alpha. Check `changedFields` for layer attributes and inspect `omittedFields` separately for properties and long values. Inspect the affected layers separately if the list is truncated or names are omitted. Tile artwork, color profiles and private extension properties are not fully compared. Both snapshot comparison and review scan the entire timeline in bounded tiles. Only a completed review returns an ID. Exports and checkpoints preserve it. Wait for the user to choose whether to replace the whole original, save separately or discard.
 
 Only after explicit agreement to replace this version, call
 
@@ -167,6 +171,8 @@ Only after explicit agreement to replace this version, call
 
 - **Writeback** starts immediately. The client or agent obtains consent in the conversation. The server checks the reviewed version and cannot verify human consent. Editing, undo, another review, closing or losing the session invalidates the ID. A valid writeback attempt consumes it even on a conflict. Review again before another write. If Live is enabled it must be connected and the original closed. In a headless-only environment (port 0), check for unsaved work in other editors yourself.
 - **Save As** with `save_sprite` and a fresh native `file` instead of `reviewId`. This moves the session to a normal document. Disk conflicts, aliases, recovery files and open tabs remain protected. For an external change, compare the new source and the saved alternative before merging.
-- **Discard** with `close_sprite` and `discardChanges:true`. After connection loss inspect the original and `get_status.session.recoveryFiles` before retrying. A dispatched save may already have finished. A recovery copy contains artwork only. Restoring it to a fresh path does not restore a review ID.
+- **Discard** with `close_sprite` and `discardChanges:true`. If the file changes during save confirmation, keep the recovery copy and save the canvas to a new path. After connection loss inspect the original and `get_status.session.recoveryFiles` before retrying. A dispatched save may already have finished. A recovery copy contains artwork only. Restoring it to a fresh path does not restore a review ID.
 
-For clients that can composite PNGs, set `operation.delta:"start"` on `preview` with `kind:"png"`, explicit sprite and frame, or `feedback.delta:"start"` with preview enabled. Send the returned `delta.id` (under `feedback.preview` for edits) next time. Keep the matching decoded image. A full PNG replaces it. For a patch verify `base`, then replace every RGBA byte at the zero-based display-pixel `bounds`, including transparent pixels. Unchanged returns text only. Always advance the ID. On loss, request a standalone preview with `start`. Never replay an edit to resync. One baseline per connection expires after 60 seconds or resets on a different target or display settings. Default previews stay complete. See [measurements](benchmark.md).
+If `get_status.session.saveConflict` is true, check `conflictFiles`. The original and attempted destinations stay protected within the connection, including moved files and hard links. Preserve the recovery copy. Save to a fresh native file or explicitly discard. A new review cannot resolve this conflict.
+
+For incremental previews, omit `layer` for a composite or use a nonblank layer selector. For clients that can composite PNGs, set `operation.delta:"start"` on `preview` with `kind:"png"`, explicit sprite and frame, or `feedback.delta:"start"` with preview enabled. Send the returned `delta.id` (under `feedback.preview` for edits) next time. Keep the matching decoded image. A full PNG replaces it. For a patch verify `base`, then replace every RGBA byte at the zero-based display-pixel `bounds`, including transparent pixels. Unchanged returns text only. Always advance the ID. On loss, request a standalone preview with `start`. Never replay an edit to resync. One baseline per connection expires after 60 seconds or resets on a different target or display settings. Default previews stay complete. See [measurements](benchmark.md).

@@ -253,8 +253,24 @@ impl Editor {
             _ => anyhow::bail!("unknown backend"),
         };
         let increment = self.previews.request(mode, &a)?;
+        // Export writes to disk, but does not mutate the reviewed canvas.
+        let canvas_read_only = read_only
+            || matches!(
+                name,
+                "export"
+                    | "export_sprite_sheet"
+                    | "save_palette"
+                    | "preview_animation"
+                    | "export_unreal"
+                    | "snapshot"
+            )
+            || (name == "select" && a["action"] == "save")
+            || (name == "save_sprite" && a["copy"] == true);
         let draft_save = if mode == "session" {
-            self.session.lock().await.prepare(name, &mut a, read_only)?
+            self.session
+                .lock()
+                .await
+                .prepare(name, &mut a, canvas_read_only)?
         } else {
             ensure!(a["reviewId"].is_null(), "reviewId requires backend=session");
             ensure!(a["draft"] != true, "draft requires backend=session");
@@ -266,7 +282,7 @@ impl Editor {
         };
         self.paths(&mut a);
         let result = self
-            .dispatch(name, mode, a, read_only, increment, draft_save)
+            .dispatch(name, mode, a, canvas_read_only, increment, draft_save)
             .await;
         if mode == "session" && session::opening(name) && result.is_err() {
             // prepare already rejected any occupied session. An error here
@@ -351,19 +367,21 @@ impl Editor {
             }
             _ => {}
         }
-        let mut draft_revision = None;
+        let mut source = None;
         if a["draft"] == true {
             let file = Path::new(a["file"].as_str().context("missing draft file")?);
             ensure!(output::native(file), "draft requires .ase or .aseprite");
             output::check_native(file)?;
-            draft_revision =
-                Some(writes::input_revision(file).context("unknown original revision")?);
         }
         let closing = name == "close_sprite" && a["save"] == true;
         if closing || (name == "save_sprite" && a["file"].is_null()) {
             ensure!(a["copy"] != true, "file is required when copy=true");
             let info = self.invoke("get_sprite_info", mode, &a, false).await?;
             let info = &info["result"];
+            ensure!(
+                info["saveConflict"] != true,
+                "Save conflict. Save to a new native file"
+            );
             ensure!(
                 info["hasFile"] == true,
                 "Sprite has never been saved; pass 'file' to save_sprite"
@@ -396,40 +414,72 @@ impl Editor {
                     .await?;
             }
         }
-        // Export changes files but must treat the source canvas as read-only.
-        let temporary_inputs = read_only
-            || matches!(handler, "export" | "export_sprite_sheet" | "save_palette")
-            || (handler == "select" && a["action"] == "save")
-            || (handler == "save_sprite" && a["copy"] == true);
         let feedback = frames::Feedback::prepare(&mut a, increment)?;
-        let mut reply = self.invoke(handler, mode, &a, temporary_inputs).await?;
-        let token = reply.as_object_mut().and_then(|o| o.remove("pendingSave"));
+        let mut reply = self.invoke(handler, mode, &a, read_only).await?;
+        if mode == "session" && name == "open_sprite" {
+            source = serde_json::from_value(reply["openedSource"].take())?;
+        }
+        let token = reply.get("pendingSave").cloned();
+        let destination = if handler == "import_sprite_sheet" {
+            "saveAs"
+        } else {
+            "file"
+        };
         // Never query the worker holding a pending save. A GUI tab may
         // have appeared while the headless process rendered.
+        let mut conflict = None;
         let verified = async {
             if mode == "session"
                 && ((handler == "save_sprite" && a["copy"] != true)
                     || (handler == "new_sprite" && a["file"].is_string()))
             {
-                ensure!(
-                    token
-                        .as_ref()
-                        .is_some_and(|t| t.is_string() && *t == a["_stage"]["file"]),
-                    "missing session save confirmation token"
-                );
+                ensure!(token.is_some(), "missing session save confirmation token");
             }
             if mode != "live" && check_tabs {
                 self.protect_live_outputs(&mut writes, &a, draft_save)
                     .await?;
             }
-            writes.verify(handler, reply)
+            // Allocate everything needed to finish before publishing any bytes.
+            let pending = token
+                .as_ref()
+                .map(|_| -> Result<_> {
+                    Ok((
+                        tempfile::tempdir()?,
+                        Path::new(a[destination].as_str().context("missing saved path")?),
+                    ))
+                })
+                .transpose()?;
+            let (saved, staged) = writes.verify(handler, reply)?;
+            let confirmation = if let Some((dir, file)) = pending {
+                let staged = staged.context("missing staged revision")?;
+                let revision = match writes.published_revision(&staged) {
+                    Ok(revision) => revision,
+                    Err(err) => {
+                        if mode == "session" {
+                            self.session.lock().await.mark_save_conflict(
+                                file,
+                                staged.revision(),
+                                false,
+                            );
+                        } else {
+                            conflict = Some(writes::Source::published(file, staged.revision()));
+                        }
+                        return Err(err);
+                    }
+                };
+                Some((dir, file, revision))
+            } else {
+                None
+            };
+            Ok::<_, anyhow::Error>((saved, confirmation))
         }
         .await;
-        let mut saved = match verified {
+        let (mut saved, confirmation) = match verified {
             Ok(saved) => saved,
             Err(err) => {
                 if let Some(token) = token {
-                    let abort = json!({"token":token, "abort":true});
+                    let abort = json!({"token":token, "abort":true, "conflict":conflict,
+                        "observed":conflict.as_ref().and_then(|s|writes::Source::read(&s.file))});
                     if let Err(cleanup) = self.invoke("finish_save", mode, &abort, false).await {
                         return Err(err.context(format!("Could not cancel {mode} save: {cleanup}")));
                     }
@@ -437,19 +487,42 @@ impl Editor {
                 return Err(err);
             }
         };
-        if let Some(token) = token {
+        if let Some((dir, file, revision)) = confirmation {
             // Only acknowledge the document save after publication. Never save back
             // through a staging file that may now be linked to a published file.
-            let dir = tempfile::tempdir().context("Files written, cannot finalize document")?;
-            let revision = writes.published_revision()?;
-            let request = json!({"token":token,"dir":dir.path(),"revision":revision});
-            if draft_save == Some(session::DraftSave::WriteBack) {
-                draft_revision = Some(revision);
+            let published = writes::Source::published(file, revision.clone());
+            let request = json!({"token":token,"dir":dir.path(),"source":published});
+            let result = self.invoke("finish_save", mode, &request, false).await;
+            let observed = writes::Source::read(file);
+            if result.is_err() || observed.as_ref() != Some(&published) {
+                if mode == "session" {
+                    self.session
+                        .lock()
+                        .await
+                        .mark_save_conflict(file, revision, result.is_ok());
+                } else if let Ok(reply) = &result {
+                    let notice =
+                        json!({"token":token,"sprite":reply["result"]["id"],"observed":observed});
+                    self.invoke("confirm_save",mode,&notice,false).await
+                        .context("File changed on disk during save confirmation. Live conflict remains pending")?;
+                }
+                result.context("Files written but document could not be marked saved")?;
+                anyhow::bail!(
+                    "File changed on disk during save confirmation. Save to a new file: {}",
+                    file.display()
+                );
             }
-            let mut reply = self
-                .invoke("finish_save", mode, &request, false)
-                .await
-                .context("Files written but document could not be marked saved")?;
+            let mut reply = result?;
+            if mode == "live" {
+                // The editor keeps a provisional conflict across bridge disconnects
+                // until the final disk check above has succeeded.
+                let ack = json!({"token":token,"sprite":reply["result"]["id"],"confirmed":true});
+                reply = self
+                    .invoke("confirm_save", mode, &ack, false)
+                    .await
+                    .context("File written. Check Live document status before retrying")?;
+            }
+            source = Some(published);
             let summary = reply["result"].take();
             if handler == "save_sprite" {
                 saved["result"]["sprite"] = summary;
@@ -470,7 +543,7 @@ impl Editor {
             self.session
                 .lock()
                 .await
-                .complete(name, &a, temporary_inputs, &mut saved, draft_revision)
+                .complete(name, &a, read_only, &mut saved, source)
                 .await?;
         }
         Ok(match feedback {
@@ -514,9 +587,9 @@ impl Editor {
             };
             for input in [source, &args["fromSprite"]] {
                 if let Some(file) = input.as_str().filter(|s| Path::new(s).is_absolute())
-                    && let Some(revision) = writes::input_revision(Path::new(file))
+                    && let Some(origin) = writes::Source::read(Path::new(file))
                 {
-                    request["inputs"][file] = json!({"file":file,"revision":revision});
+                    request["inputs"][file] = json!(origin);
                 }
             }
             if mode == "session" {
@@ -526,7 +599,13 @@ impl Editor {
                         .start(self.exe.as_deref().context(MISSING)?, &self.work)
                         .await?;
                 }
-                return session.request(&request).await;
+                let mut reply = session.request(&request).await?;
+                if name == "open_sprite" {
+                    // Bind the path guard to the exact revision sent to Lua.
+                    let file = source.as_str().context("missing session file")?;
+                    reply["openedSource"] = request["inputs"][file].clone();
+                }
+                return Ok(reply);
             }
             let limit = if name == "ask_user" {
                 seconds(args, "timeoutSeconds", Duration::from_secs(300))?

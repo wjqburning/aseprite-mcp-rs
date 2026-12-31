@@ -86,6 +86,17 @@ pub(crate) struct Increment<'a> {
     key: Value,
     base: String,
 }
+// A Live path or title may now select a different tab. Use the document
+// actually rendered, including on the first preview returned with an edit.
+fn bind_document(reply: &mut Value, increment: &mut Option<Increment<'_>>) {
+    if let Some(target) = reply
+        .as_object_mut()
+        .and_then(|r| r.remove("previewDocument"))
+        && let Some(request) = increment
+    {
+        request.key = json!([request.key, target]);
+    }
+}
 impl PreviewCache {
     // One opt-in image per stdio connection, at most 2048² RGBA pixels.
     pub fn expire(&self) {
@@ -103,12 +114,16 @@ impl PreviewCache {
             return Ok(None);
         };
         ensure!(
-            !a["sprite"].is_null()
+            (a["sprite"].is_number() || a["sprite"].as_str().is_some_and(|s| !s.trim().is_empty()))
                 && opts["frame"].is_number()
                 && ["frames", "from", "to", "tag"]
                     .iter()
                     .all(|k| opts[*k].is_null()),
             "delta requires an explicit sprite and single frame"
+        );
+        ensure!(
+            opts["layer"].as_str().is_none_or(|s| !s.trim().is_empty()),
+            "delta requires a nonblank layer or no layer for a composite"
         );
         ensure!(
             opts["include"]
@@ -226,23 +241,36 @@ impl<'a> Feedback<'a> {
 
     // Only called after the normal save and recovery checks. Any failure here
     // describes feedback, never a reason to retry a non-idempotent edit.
-    pub fn finish(self, mut reply: Value) -> Reply {
+    pub fn finish(mut self, mut reply: Value) -> Reply {
+        bind_document(&mut reply, &mut self.increment);
         let fields = reply.as_object_mut().expect("checked editor response");
         fields.remove("ok");
         let capture = fields.remove("capture");
         let error = fields.remove("captureError");
         let mut result = json!({"frame":self.options["frame"], "ok":true});
-        let rendered = self.render(capture, error, &mut result);
+        let bytes = match self.render(capture, error, &mut result) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                result["errors"]["capture"] = json!(format!("{e:#}"));
+                None
+            }
+        };
+        if let Some(errors) = result["errors"].as_object() {
+            let detail = errors
+                .iter()
+                .map(|(part, e)| format!("{part}: {}", e.as_str().unwrap_or_default()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            result["ok"] = json!(false);
+            result["error"] = json!(format!(
+                "Edit applied. Do not repeat it. Feedback failed: {detail}"
+            ));
+        }
         reply["editApplied"] = json!(true);
         reply["feedback"] = result;
-        match rendered {
-            Ok(Some(bytes)) => media(reply, "image/png", &bytes),
-            Ok(None) => text(reply),
-            Err(e) => {
-                reply["feedback"] = json!({"frame":self.options["frame"],"ok":false,
-                    "error":format!("Edit applied. Do not repeat it. Feedback failed: {e:#}")});
-                text(reply)
-            }
+        match bytes {
+            Some(bytes) => media(reply, "image/png", &bytes),
+            None => text(reply),
         }
     }
 
@@ -261,11 +289,23 @@ impl<'a> Feedback<'a> {
             "unexpected captured frame"
         );
         let images = s.load(&self.path())?;
-        if self.wants("stats") {
-            result["stats"] = analyze(&images[0], s.frames[0], "analyze_sprite", &self.options)?;
-        }
-        if self.wants("validate") {
-            result["validate"] = validate(&s, &images, &self.options)?;
+        let mut record = |part: &str, value: Result<Value>| match value {
+            Ok(v) => result[part] = v,
+            Err(e) => result["errors"][part] = json!(format!("{e:#}")),
+        };
+        let stats = self.wants("stats");
+        let checks = self.wants("validate");
+        if stats || checks {
+            let m = measure(&images[0]);
+            if stats {
+                record(
+                    "stats",
+                    analyze(&images[0], s.frames[0], Some(&m), &self.options),
+                );
+            }
+            if checks {
+                record("validate", validate(&s, &images, &[m], &self.options));
+            }
         }
         if !self.wants("preview") {
             return Ok(None);
@@ -273,9 +313,16 @@ impl<'a> Feedback<'a> {
         let mut meta = json!({"frames":s.frames,"columns":1,"rows":1,"gap":0,
             "frameWidth":s.width,"frameHeight":s.height,"width":s.width,"height":s.height});
         let image = preview_image(&images[0], &self.options, &mut meta);
-        let bytes = preview_png(image, &mut meta, self.increment.as_ref())?;
-        result["preview"] = meta;
-        Ok(bytes)
+        match preview_png(image, &mut meta, self.increment.as_ref()) {
+            Ok(bytes) => {
+                record("preview", Ok(meta));
+                Ok(bytes)
+            }
+            Err(e) => {
+                record("preview", Err(e));
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -285,12 +332,14 @@ impl Editor {
         name: &str,
         mode: &str,
         mut a: Value,
-        increment: Option<Increment<'_>>,
+        mut increment: Option<Increment<'_>>,
     ) -> Result<Reply> {
         let d = tempfile::tempdir()?;
         let out = d.path().join("preview.png");
         a["out"] = json!(out);
-        let mut meta = self.invoke(name, mode, &a, true).await?["result"].take();
+        let mut reply = self.invoke(name, mode, &a, true).await?;
+        bind_document(&mut reply, &mut increment);
+        let mut meta = reply["result"].take();
         meta.as_object_mut()
             .context("missing preview metadata")?
             .remove("file");
@@ -390,10 +439,14 @@ impl Editor {
         );
         match name {
             "analyze_sprite" | "extract_palette" => {
-                analyze(&images[0], s.frames[0], name, a).map(text)
+                let metrics = (name == "analyze_sprite").then(|| measure(&images[0]));
+                analyze(&images[0], s.frames[0], metrics.as_ref(), a).map(text)
             }
             "compare_frames" => compare(&s, &images, scale),
-            "validate_animation" => validate(&s, &images, a).map(text),
+            "validate_animation" => {
+                let metrics: Vec<_> = images.iter().map(measure).collect();
+                validate(&s, &images, &metrics, a).map(text)
+            }
             "preview_animation" => {
                 let path = a["file"].as_str();
                 if let Some(file) = path {
@@ -474,7 +527,7 @@ fn measure(im: &RgbaImage) -> Metrics {
     m
 }
 
-fn analyze(im: &RgbaImage, frame: u32, name: &str, a: &Value) -> Result<Value> {
+fn analyze(im: &RgbaImage, frame: u32, metrics: Option<&Metrics>, a: &Value) -> Result<Value> {
     let mut bins = HashMap::<[u8; 4], u32>::new();
     for p in im.pixels().filter(|p| p[3] != 0) {
         *bins.entry(p.0).or_default() += 1;
@@ -486,7 +539,7 @@ fn analyze(im: &RgbaImage, frame: u32, name: &str, a: &Value) -> Result<Value> {
     let mut top: Vec<_> = bins.into_iter().collect();
     top.sort_unstable_by_key(|&(rgba, n)| (std::cmp::Reverse(n), rgba));
     let count = top.len();
-    let limit = if name == "extract_palette" {
+    let limit = if metrics.is_none() {
         number(a, "limit", 16)
     } else {
         number(a, "topColors", 12)
@@ -496,12 +549,11 @@ fn analyze(im: &RgbaImage, frame: u32, name: &str, a: &Value) -> Result<Value> {
         .take(limit as usize)
         .map(|(c, n)| json!({"rgba":format!("#{:08x}",u32::from_be_bytes(c)),"count":n}))
         .collect();
-    if name == "extract_palette" {
+    let Some(m) = metrics else {
         return Ok(
             json!({"frame":frame,"colors":colors.iter().map(|v|&v["rgba"]).collect::<Vec<_>>(),"swatches":colors,"colorCount":count}),
         );
-    }
-    let m = measure(im);
+    };
     Ok(
         json!({"frame":frame,"width":im.width(),"height":im.height(),"visiblePixels":m.visible,"bounds":m.bounds.rect(),
  "centroid":m.center,"coverage":m.visible as f64/(im.width()*im.height()) as f64,"perimeter":m.perimeter,
@@ -578,7 +630,7 @@ fn compare(s: &Sequence, images: &[RgbaImage], scale: u32) -> Result<Reply> {
     png(&mask, meta)
 }
 
-fn validate(s: &Sequence, images: &[RgbaImage], a: &Value) -> Result<Value> {
+fn validate(s: &Sequence, images: &[RgbaImage], metrics: &[Metrics], a: &Value) -> Result<Value> {
     let lo = number(a, "minDurationMs", 20);
     let hi = number(a, "maxDurationMs", 1000);
     ensure!(hi >= lo, "maxDurationMs must be at least minDurationMs");
@@ -595,7 +647,7 @@ fn validate(s: &Sequence, images: &[RgbaImage], a: &Value) -> Result<Value> {
         if !(lo..=hi).contains(&ms) {
             report("duration", json!({"durationMs":ms}))
         }
-        let m = measure(im);
+        let m = &metrics[i];
         if m.visible == 0 {
             report("empty", json!({}))
         }
@@ -683,7 +735,7 @@ mod tests {
                 cache.request("batch", &opts)?.as_ref(),
             )?);
             let patched = Instant::now();
-            black_box(analyze(&source, 1, "analyze_sprite", &opts)?);
+            black_box(analyze(&source, 1, Some(&measure(&source)), &opts)?);
             let measured = Instant::now();
             if i != 0 {
                 samples[0] += rendered - t;

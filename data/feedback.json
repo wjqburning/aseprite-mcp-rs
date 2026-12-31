@@ -1,6 +1,6 @@
 {
   "type": "object",
-  "description": "Optional post-edit feedback from one visible composite frame. Defaults to all three outputs. If feedback.ok is false, the edit ran. Do not replay it.",
+  "description": "Optional post-edit feedback from one visible composite frame. Defaults to all three outputs. If feedback.ok is false, the edit ran. Keep successful outputs, check feedback.errors and never replay the edit.",
   "additionalProperties": false,
   "required": ["frame"],
   "properties": {

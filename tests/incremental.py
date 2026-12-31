@@ -134,6 +134,14 @@ def exercise(c, root, mode, count):
         c.call("draw", **target, operation=dict(**pixels, pixels=[dict(x=x, y=y, color=color)]))
 
     try:
+        for empty in ("", "   "):
+            fails("nonblank layer", c.call, "preview", **target,
+                  operation=dict(**config, layer=empty, delta="start"))
+            fails("explicit sprite", c.call, "preview", backend=mode, sprite=empty,
+                  operation=dict(**config, delta="start"))
+            fails("explicit sprite", c.call, "draw", backend=mode, sprite=empty,
+                  operation=dict(**pixels, pixels=[dict(x=2, y=3, color="#123456")]),
+                  feedback=dict(frame=1, delta="start"))
         fails("single frame", c.call, "preview", **target, operation=dict(kind="png", delta="start"))
         fails("requires preview", c.call, "draw", **target, operation=dict(**pixels, pixels=[
             dict(x=2, y=3, color="#123456")]), feedback=dict(frame=1, delta="start", include=["stats"]))
@@ -163,6 +171,13 @@ def exercise(c, root, mode, count):
         # Feedback and standalone preview share the same display settings by default.
         a = dict(**target, operation=dict(kind="png", frame=1, maxSize=SIZE, delta="start"))
         base = c.call("preview", **a)["delta"]["id"]
+        unchanged = c.call("preview", **target, operation=dict(kind="png", frame=1,
+                           maxSize=SIZE, delta=base))["delta"]
+        assert unchanged["kind"] == "unchanged"
+        c.call("edit_layers", **target, operation=dict(kind="update",layer="ink",name="renamed"),
+               feedback=dict(frame=1,maxSize=SIZE,delta=unchanged["id"]))
+        c.call("edit_layers", **target, operation=dict(kind="update",layer="renamed",name="ink"))
+        base = c.call("preview", **a)["delta"]["id"]
         reply = c.rpc("tools/call", dict(name="draw", arguments=dict(**target, operation=dict(**pixels,
             pixels=[dict(x=5, y=8, color="#0000bb")]), feedback=dict(frame=1, maxSize=SIZE, delta=base))))
         chunks = reply["content"]
@@ -181,6 +196,31 @@ def exercise(c, root, mode, count):
             c.call("close_sprite", **target, discardChanges=True)
 
 
+def reopened_document(c,root,count):
+    path = str(root/"reopen.aseprite")
+    c.call("create_sprite",backend="batch",operation=dict(
+        kind="blank",file=path,width=16,height=16,layerName="ink"))
+    token = "start"
+    for i in range(count+1):
+        sid = c.call("open_sprite",backend="live",file=path)["id"]
+        try:
+            target = dict(backend="live",sprite=path)
+            if i%2:
+                reply = c.rpc("tools/call",dict(name="draw",arguments=dict(**target,
+                    operation=dict(kind="pixels",layer="ink",frame=1,pixels=[dict(x=0,y=0,color="#0055ff")]),
+                    feedback=dict(frame=1,delta=token))))
+                first = json.loads(reply["content"][-1]["text"])["feedback"]["preview"]["delta"]
+            else:
+                first = c.call("preview",**target,operation=dict(kind="png",frame=1,delta=token))["delta"]
+            assert first["kind"]=="full" and "base" not in first, first
+            same = c.call("preview",**target,operation=dict(kind="png",frame=1,delta=first["id"]))["delta"]
+            assert same["kind"]=="unchanged"
+            token = same["id"]
+        finally:
+            c.call("close_sprite",backend="live",sprite=sid,discardChanges=True)
+    print(count,"Live same-path reopen cycles reset standalone and feedback previews")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--server", type=Path, default=SERVER)
@@ -196,3 +236,5 @@ if __name__ == "__main__":
         for backend in ["batch", "session"] + (["live"] if opts.live else []):
             with session(opts.server.absolute(), root, backend == "live") as client:
                 exercise(client, root, backend, 100 if opts.stress else 3)
+                if backend=="live":
+                    reopened_document(client,root,20 if opts.stress else 2)

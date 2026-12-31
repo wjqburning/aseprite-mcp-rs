@@ -230,6 +230,7 @@ async fn connection(
         status: json!({"port":port,"connected":true,"listening":true,"aseprite":info}),
         tx: Some(tx),
     });
+    let generation = session::random_id()?;
     let mut seq = 0u64;
     let mut ping = time::interval(Duration::from_secs(5));
     ping.tick().await;
@@ -257,7 +258,14 @@ async fn connection(
         let raw = msg
             .strip_prefix(&format!("RESULT {seq}\n"))
             .context("unexpected response from editor")?;
-        let _ = call.answer.send(decode(raw.as_bytes()));
+        let reply = decode(raw.as_bytes()).map(|mut response| {
+            // Sprite IDs are local to one running editor.
+            if let Some(id) = response.get_mut("previewDocument") {
+                *id = json!([generation, *id]);
+            }
+            response
+        });
+        let _ = call.answer.send(reply);
     }
 }
 

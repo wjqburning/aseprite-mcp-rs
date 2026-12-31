@@ -3,13 +3,53 @@ import argparse
 import base64
 import json
 from pathlib import Path
+import struct
 import tempfile
+import zlib
 
 from acceptance import SERVER, fails, op, session, wait_for_editor
 
 
 def draw(x, color="#ff4400", frame=1):
     return dict(frame=frame, pixels=[dict(x=x, y=1, color=color)])
+
+
+def partial_feedback(c, root, backend, count):
+    # A real image just beyond the statistics color limit, well within
+    # the preview and validation bounds. No third-party PNG dependency.
+    def chunk(tag, data):
+        return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data))
+    w,h = 513,512
+    path = root / (backend+"-colors.png")
+    rows = b"".join(b"\0"+b"".join((y*w+x).to_bytes(3,"big") for x in range(w)) for y in range(h))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+
+                     chunk(b"IDAT",zlib.compress(rows))+chunk(b"IEND",b""))
+    sprite = str(path) if backend=="batch" else c.call("open_sprite",backend=backend,file=str(path))["id"]
+    target = dict(backend=backend,sprite=sprite)
+    try:
+        base = "start"
+        for i in range(count):
+            request = dict(**target, operation=dict(kind="pixels",**draw(1, "#ffaabb")),
+                           feedback=dict(frame=1,maxSize=64,delta=base))
+            response = c.rpc("tools/call",dict(name="draw",arguments=request))
+            chunks = response["content"]
+            assert not response.get("isError"), chunks[-1]
+            body = json.loads(chunks[-1]["text"])
+            f = body["feedback"]
+            assert body["editApplied"] and not f["ok"] and body["result"]["drawn"] == 1
+            assert "stats" not in f and list(f["errors"]) == ["stats"] and "262144" in f["errors"]["stats"]
+            assert "Do not repeat" in f["error"]
+            assert f["validate"] == c.call("analyze_frames",**target,operation=dict(kind="validate",frames=[1]))
+            delta = f["preview"]["delta"]
+            if i:
+                assert len(chunks)==1 and delta["kind"]=="unchanged" and delta["base"]==base
+            else:
+                assert len(chunks)==2 and chunks[0]["mimeType"]=="image/png" and delta["kind"]=="full"
+            base = delta["id"]
+    finally:
+        if backend!="batch":
+            c.call("close_sprite", **target, discardChanges=True)
+    print(backend, count, "partial feedback responses preserved validation and preview")
 
 
 def check(c, root, backend, count):
@@ -176,3 +216,4 @@ if __name__ == "__main__":
         for backend in ["batch", "session"] + (["live"] if opts.live else []):
             with session(opts.server.absolute(), folder, backend == "live") as client:
                 check(client, folder, backend, 100 if opts.stress else 0)
+                partial_feedback(client, folder, backend, 10 if opts.stress else 2)

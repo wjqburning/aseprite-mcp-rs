@@ -123,7 +123,7 @@ fn main() {
 
 fn session(mode: &str) {
     use serde_json::{Value, json};
-    let mut pending = false;
+    let mut pending = None;
     for line in io::stdin().lines() {
         let line = line.unwrap();
         let (seq, body) = line.split_once(' ').unwrap();
@@ -138,7 +138,7 @@ fn session(mode: &str) {
             "{tool}"
         )
         .unwrap();
-        if pending {
+        if pending.is_some() {
             assert_eq!(tool, "finish_save");
         }
         let reply = match tool {
@@ -155,8 +155,12 @@ fn session(mode: &str) {
             }
             "save_sprite" => {
                 let stage = req["args"]["_stage"]["file"].as_str().unwrap();
-                fs::write(stage, b"replacement").unwrap();
-                pending = true;
+                if mode == "session_conflict" {
+                    fs::copy("canvas.aseprite", stage).unwrap();
+                } else {
+                    fs::write(stage, b"replacement").unwrap();
+                }
+                pending = Some(req["args"]["file"].as_str().unwrap().to_owned());
                 fs::write("dispatched", b"").unwrap();
                 while !std::path::Path::new("resume").exists() {
                     sleep(Duration::from_millis(5));
@@ -164,8 +168,12 @@ fn session(mode: &str) {
                 json!({"ok":true,"result":{},"pendingSave":stage})
             }
             "finish_save" => {
-                assert!(pending && req["args"]["abort"].is_null());
-                pending = false;
+                assert!(req["args"]["abort"].is_null());
+                let path = pending.take().unwrap();
+                if mode == "session_conflict" && std::path::Path::new("external").exists() {
+                    // Replace only after publication and before the editor acknowledges.
+                    fs::rename("external", path).unwrap();
+                }
                 json!({"ok":true,"result":{"id":3}})
             }
             "get_sprite_info" => json!({"ok":true,"result":{"id":3}}),

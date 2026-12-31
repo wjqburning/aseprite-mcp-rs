@@ -121,15 +121,15 @@ impl Worker {
 struct Document {
     handle: String,
     id: u64,
-    file: Option<PathBuf>,
+    source: Option<writes::Source>,
     review: Option<Review>,
     draft: PathBuf,
     draft_version: Option<writes::Stamp>,
+    conflicts: std::collections::BTreeSet<(PathBuf, Option<String>)>,
     recovery_error: Option<String>,
 }
 
 struct Review {
-    revision: String,
     id: Option<String>,
 }
 
@@ -146,11 +146,23 @@ pub(crate) fn random_id() -> Result<String> {
 }
 
 impl Document {
+    fn report_conflict(&self, summary: &mut Value) {
+        if !self.conflicts.is_empty() {
+            summary["modified"] = json!(true);
+            summary["saveConflict"] = json!(true);
+        }
+    }
+
     fn original(&self) -> Result<&Path> {
-        let review = self.review.as_ref().context("open a session draft first")?;
-        let path = self.file.as_deref().context("missing draft origin")?;
         ensure!(
-            writes::input_revision(path).as_ref() == Some(&review.revision),
+            self.conflicts.is_empty(),
+            "Save conflict. Save to a new file"
+        );
+        self.review.as_ref().context("open a session draft first")?;
+        let source = self.source.as_ref().context("missing draft origin")?;
+        let path = &source.file;
+        ensure!(
+            writes::Source::read(path).as_ref() == Some(source),
             "Draft original changed on disk. Save to a new native file"
         );
         Ok(path)
@@ -325,8 +337,10 @@ impl Session {
             });
         Ok(
             json!({"running":self.worker.is_some(),"documentCount":usize::from(doc.is_some()),"pid":self.worker.as_ref().and_then(|w|w.child.id()),
-            "handle":doc.map(|d|&d.handle),"file":doc.and_then(|d|d.file.as_ref()),
-            "reviewRequired":doc.is_some_and(|d|d.review.is_some()),
+            "handle":doc.map(|d|&d.handle),"file":doc.and_then(|d|d.source.as_ref().map(|s|&s.file)),
+            "reviewRequired":doc.is_some_and(|d|d.review.is_some() && d.conflicts.is_empty()),
+            "saveConflict":doc.is_some_and(|d|!d.conflicts.is_empty()),
+            "conflictFiles":doc.into_iter().flat_map(|d|d.conflicts.iter().map(|(p,_)|p)).collect::<std::collections::BTreeSet<_>>(),
             "draft":current.map(|d|&d.draft),
             "recoveryError":error,
             "recoveryDir":self.recovery,"recoveryFiles":drafts,"idleSeconds":IDLE.as_secs()}),
@@ -336,10 +350,13 @@ impl Session {
     pub fn tabs(&self) -> Value {
         let mut tabs = Vec::new();
         if let Some(d) = &self.document {
-            if let Some(file) = &d.file {
-                tabs.push(json!({"id":d.id,"filename":file}));
+            if let Some(source) = &d.source {
+                tabs.push(json!({"id":d.id,"filename":source.file,"resolved":source.resolved,"revision":source.revision}));
             }
-            tabs.push(json!({"filename":d.draft}));
+            for (path, revision) in &d.conflicts {
+                tabs.push(json!({"filename":path,"revision":revision}));
+            }
+            tabs.push(json!({"filename":d.draft,"revision":d.draft_version.as_ref().map(writes::Stamp::revision)}));
         }
         Value::Array(tabs)
     }
@@ -351,6 +368,29 @@ impl Session {
             .context("no draft")?
             .original()?
             .to_owned())
+    }
+
+    // finish_save may have cleared isModified even if the path was replaced
+    // while the editor was acknowledging the save.
+    pub fn mark_save_conflict(&mut self, file: &Path, published: String, acknowledged: bool) {
+        if let Some(doc) = &mut self.document {
+            if let Some(review) = &mut doc.review {
+                review.id = None;
+            }
+            if let Some(previous) = &doc.source {
+                for path in [&previous.file, &previous.resolved] {
+                    doc.conflicts
+                        .insert((path.clone(), Some(previous.revision.clone())));
+                }
+            }
+            doc.conflicts
+                .insert((file.to_owned(), writes::input_revision(file)));
+            doc.conflicts
+                .insert((file.to_owned(), Some(published.clone())));
+            if acknowledged {
+                doc.source = Some(writes::Source::published(file, published));
+            }
+        }
     }
 
     pub fn issue_review(&mut self) -> Result<String> {
@@ -386,6 +426,16 @@ impl Session {
             "missing or stale session handle; pass the handle as sprite"
         );
         a["sprite"] = json!(doc.id);
+        let conflicted = !doc.conflicts.is_empty();
+        if conflicted {
+            ensure!(
+                a["reviewId"].is_null()
+                    && !(name == "snapshot" && a["action"] == "review")
+                    && (name != "close_sprite"
+                        || (a["discardChanges"] == true && a["save"] != true)),
+                "Save conflict. Save to a new file or explicitly discard changes"
+            );
+        }
         if let Some(id) = a["reviewId"].as_str() {
             ensure!(
                 name == "save_sprite"
@@ -406,10 +456,12 @@ impl Session {
             return Ok(Some(DraftSave::WriteBack));
         }
 
-        let Some(review) = &mut doc.review else {
+        if !conflicted && doc.review.is_none() {
             return Ok(None);
-        };
-        if !read_only || (name == "snapshot" && a["action"] == "review") {
+        }
+        if let Some(review) = &mut doc.review
+            && (!read_only || (name == "snapshot" && a["action"] == "review"))
+        {
             review.id = None;
         }
         ensure!(
@@ -417,6 +469,9 @@ impl Session {
             "draft requires review before saving"
         );
         if name == "save_sprite" {
+            if conflicted {
+                ensure!(a["file"].is_string(), "Save conflict. Save to a new file");
+            }
             ensure!(
                 a["copy"] != true
                     && a["overwrite"] != true
@@ -503,6 +558,7 @@ impl Session {
         self.request(&req).await?;
         output::check_native(&next)?;
         output::make_private(&next)?;
+        let staged = writes::Stamp::required(&next)?;
         let doc = self
             .document
             .as_mut()
@@ -530,8 +586,7 @@ impl Session {
             // Removing the staging link changes ctime. Stamp only afterwards.
             fs::remove_file(&next)?;
         }
-        doc.draft_version = writes::stamp(&doc.draft)?;
-        ensure!(doc.draft_version.is_some(), "recovery file disappeared");
+        doc.draft_version = Some(staged.published(&doc.draft)?);
         doc.recovery_error = None;
         Ok(warning)
     }
@@ -543,9 +598,8 @@ impl Session {
         a: &Value,
         read_only: bool,
         reply: &mut Value,
-        draft_revision: Option<String>,
+        mut source: Option<writes::Source>,
     ) -> Result<()> {
-        let mut next_review = draft_revision.map(|revision| Review { revision, id: None });
         if opening(name) {
             let id = reply["result"]["id"]
                 .as_u64()
@@ -553,18 +607,31 @@ impl Session {
             let handle = format!("{PREFIX}{}", random_id()?);
             self.document = Some(Document {
                 id,
-                review: next_review.take(),
+                review: (a["draft"] == true).then_some(Review { id: None }),
+                source: source.take(),
                 draft_version: None,
+                conflicts: Default::default(),
                 recovery_error: None,
                 draft: self.recovery.join(format!("{handle}.aseprite")),
                 handle,
-                file: a["file"].as_str().map(PathBuf::from),
             });
         }
         let doc = self.document.as_mut().context("session document lost")?;
         if opening(name) && doc.review.is_some() {
+            ensure!(doc.source.is_some(), "unknown original revision");
             doc.original()?;
             reply["result"]["reviewRequired"] = json!(true);
+        }
+        let saved = name == "save_sprite" && a["copy"] != true;
+        if saved {
+            doc.source = Some(source.context("missing published revision")?);
+            doc.conflicts.clear();
+            if doc.review.is_some() {
+                if a["reviewId"].is_null() {
+                    doc.review = None;
+                }
+                reply["result"]["reviewRequired"] = json!(doc.review.is_some());
+            }
         }
         if opening(name)
             || name == "get_sprite_info"
@@ -572,24 +639,14 @@ impl Session {
         {
             reply["result"]["handle"] = json!(doc.handle);
             reply["result"]["id"] = json!(doc.handle);
+            doc.report_conflict(&mut reply["result"]);
         }
         // Nested document summaries also expose only the connection-bound handle.
         if let Some(sprite) = reply["result"].get_mut("sprite")
             && sprite["id"] == doc.id
         {
             sprite["id"] = json!(doc.handle);
-        }
-        let saved = name == "save_sprite" && a["copy"] != true;
-        if saved {
-            doc.file = a["file"].as_str().map(PathBuf::from);
-            if doc.review.is_some() {
-                ensure!(
-                    a["reviewId"].is_null() || next_review.is_some(),
-                    "missing published revision"
-                );
-                doc.review = next_review;
-                reply["result"]["reviewRequired"] = json!(doc.review.is_some());
-            }
+            doc.report_conflict(sprite);
         }
         let warning = if saved || name == "close_sprite" {
             let cleanup = doc.cleanup();
@@ -633,6 +690,87 @@ impl Session {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn failed_publication_confirmation_pins_both_names_until_rescued() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut session = Session::new(tmp.path(), 1000, 1000);
+        let original = tmp.path().canonicalize()?.join("original.aseprite");
+        #[cfg(windows)]
+        let original = windows::editor_path(&original)?;
+        fs::write(&original, b"original")?;
+        let mut opened = json!({"result":{"id":1}});
+        session
+            .complete(
+                "open_sprite",
+                &json!({"file":original,"draft":true}),
+                true,
+                &mut opened,
+                writes::Source::read(&original),
+            )
+            .await?;
+        let handle = &opened["result"]["handle"];
+        let key = session.issue_review()?;
+        let mut expected = original.clone();
+        for i in 0..32 {
+            let path = tmp.path().join(format!("{i}.aseprite"));
+            let moved = path.with_extension("moved.aseprite");
+            fs::write(&path, b"published")?;
+            let revision = writes::input_revision(&path).unwrap();
+            fs::rename(&path, &moved)?;
+            fs::write(&path, b"external")?;
+            let acknowledged = i % 2 == 1;
+            session.mark_save_conflict(&path, revision, acknowledged);
+            if acknowledged {
+                expected = path.clone();
+            }
+            let status = session.status()?;
+            assert_eq!(status["file"], json!(expected));
+            assert_eq!(status["conflictFiles"].as_array().unwrap().len(), i + 2);
+            assert!(status["saveConflict"] == true && status["reviewRequired"] == false);
+            assert!(session.issue_review().is_err());
+            for protected in [&original, &path, &moved] {
+                assert!(writes::Writes::check_new_outputs(&session.tabs(), &[protected]).is_err());
+            }
+            let mut info = json!({"result":{"id":1,"modified":false}});
+            session
+                .complete("get_sprite_info", &json!({}), true, &mut info, None)
+                .await?;
+            assert!(info["result"]["saveConflict"] == true && info["result"]["modified"] == true);
+            for (name, mut args) in [
+                ("close_sprite", json!({})),
+                ("close_sprite", json!({"save":true,"discardChanges":true})),
+                ("snapshot", json!({"action":"review"})),
+                ("save_sprite", json!({"reviewId":key})),
+                ("save_sprite", json!({})),
+                ("save_sprite", json!({"file":path,"overwrite":true})),
+                ("save_sprite", json!({"file":path,"copy":true})),
+            ] {
+                args["sprite"] = handle.clone();
+                assert!(session.prepare(name, &mut args, false).is_err());
+            }
+            assert_eq!(fs::read(&path)?, b"external");
+        }
+        let fresh = tmp.path().join("safe.aseprite");
+        let mut args = json!({"file":fresh,"sprite":handle});
+        assert!(session.prepare("save_sprite", &mut args, false)? == Some(DraftSave::SaveAs));
+        fs::write(&fresh, b"safe")?;
+        session
+            .complete(
+                "save_sprite",
+                &args,
+                false,
+                &mut json!({"result":{}}),
+                writes::Source::read(&fresh),
+            )
+            .await?;
+        let status = session.status()?;
+        assert_eq!(status["file"], json!(fresh));
+        assert!(status["saveConflict"] == false && status["conflictFiles"] == json!([]));
+        writes::Writes::check_new_outputs(&session.tabs(), &[&original])?;
+        assert_eq!(fs::read(original)?, b"original");
+        Ok(())
+    }
+
     #[test]
     fn external_draft_is_not_owned_or_removed() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -644,11 +782,29 @@ mod tests {
             id: 1,
             handle: "ase-session-example".into(),
             review: None,
-            file: None,
+            source: None,
             draft_version: writes::stamp(&draft)?,
+            conflicts: Default::default(),
             draft: draft.clone(),
             recovery_error: None,
         });
+        assert_eq!(session.status()?["draft"], json!(draft));
+        session.mark_save_conflict(&draft, writes::input_revision(&draft).unwrap(), false);
+        let handle = session.document.as_ref().unwrap().handle.clone();
+        assert!(
+            session
+                .prepare("close_sprite", &mut json!({"sprite":handle}), false)
+                .is_err()
+        );
+        assert!(
+            session
+                .prepare(
+                    "close_sprite",
+                    &mut json!({"sprite":handle,"discardChanges":true}),
+                    false
+                )
+                .is_ok()
+        );
         assert_eq!(session.status()?["draft"], json!(draft));
         fs::write(&draft, b"modified by another program")?;
         let status = session.status()?;

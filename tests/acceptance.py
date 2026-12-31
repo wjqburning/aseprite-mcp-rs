@@ -160,12 +160,21 @@ class Client:
             assert chunks[0]["mimeType"] == "image/gif" and data.startswith(b"GIF89a")
             if "file" in fields:
                 assert Path(json.loads(raw)["file"]).read_bytes() == data
-        if kind in ("png", "compare", "preview_scene"):
-            assert base64.b64decode(chunks[0]["data"]).startswith(b"\x89PNG\r\n\x1a\n")
         try:
             value = json.loads(raw)
         except json.JSONDecodeError:
             value = raw
+        def check_png(meta, request):
+            delta = meta.get("delta", {})
+            if delta.get("kind") == "unchanged":
+                assert request.get("delta") and delta["base"] == request["delta"]
+                assert delta["changedPixels"] == 0 and delta["bounds"] is None
+                assert delta["id"] != delta["base"] and len(chunks) == 1
+                return
+            assert len(chunks) == 2 and chunks[0]["mimeType"] == "image/png"
+            assert base64.b64decode(chunks[0]["data"]).startswith(b"\x89PNG\r\n\x1a\n")
+        if kind in ("png", "compare", "preview_scene"):
+            check_png(value, fields)
         if tool == "read_clipboard":
             value.pop("text", None)
         if "feedback" in args:
@@ -175,7 +184,7 @@ class Client:
             expected = set(args["feedback"].get("include", ["preview", "stats", "validate"]))
             assert set(feedback) == expected | {"ok", "frame"}
             if "preview" in expected:
-                assert chunks[0]["mimeType"] == "image/png"
+                check_png(feedback["preview"], args["feedback"])
         self.passed.add(tool)
         self.operations.add(f"{tool}.{kind}" if "operation" in args else tool)
         if isinstance(value, dict) and "result" in value:

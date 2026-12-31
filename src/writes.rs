@@ -19,7 +19,7 @@ pub(crate) fn identity(path: &Path) -> Result<Identity> {
 #[cfg(windows)]
 pub(crate) use crate::windows::identity;
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Stamp {
     pub id: Identity,
     pub bytes: u64,
@@ -27,14 +27,71 @@ pub(crate) struct Stamp {
     pub changed: (i64, i64),
 }
 impl Stamp {
+    pub(crate) fn required(path: &Path) -> Result<Self> {
+        stamp(path)?.with_context(|| format!("File disappeared: {}", path.display()))
+    }
+
+    // A rename or dropping the staging hard link can change ctime. Bind the
+    // published revision to the staged file before accepting its new ctime.
+    pub(crate) fn published(&self, path: &Path) -> Result<Self> {
+        let current = Self::required(path)?;
+        ensure!(
+            (current.id, current.bytes, current.modified) == (self.id, self.bytes, self.modified),
+            "File changed on disk during publication: {}",
+            path.display()
+        );
+        Ok(current)
+    }
+
     // Lua numbers cannot represent all inode numbers or nanosecond timestamps.
-    fn revision(&self) -> String {
+    pub(crate) fn revision(&self) -> String {
         format!(
             "{}:{}:{}:{:?}:{:?}",
             self.id.0, self.id.1, self.bytes, self.modified, self.changed
         )
     }
 }
+// Keep file IDs lossless across the Lua boundary, even on Windows.
+fn revision_identity(revision: &str) -> Result<Identity> {
+    let mut parts = revision.splitn(3, ':');
+    let volume = parts.next().context("missing volume")?.parse()?;
+    let id = parts.next().context("missing file ID")?.parse()?;
+    ensure!(parts.next().is_some(), "invalid file revision");
+    Ok((volume, id))
+}
+
+// A read may follow a symbolic link. A write still requires a regular leaf.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Source {
+    pub file: PathBuf,
+    pub resolved: PathBuf,
+    pub revision: String,
+}
+impl Source {
+    fn location(path: &Path) -> PathBuf {
+        let full = resolved(path);
+        #[cfg(windows)]
+        let full = windows::editor_path(&full).unwrap_or(full);
+        full
+    }
+    pub fn read(path: &Path) -> Option<Self> {
+        let resolved = Self::location(path);
+        let revision = input_revision(&resolved)?;
+        Some(Self {
+            file: path.to_owned(),
+            resolved,
+            revision,
+        })
+    }
+    pub fn published(file: &Path, revision: String) -> Self {
+        Self {
+            file: file.to_owned(),
+            resolved: Self::location(file),
+            revision,
+        }
+    }
+}
+
 pub fn input_revision(path: &Path) -> Option<String> {
     stamp(path).ok().flatten().map(|s| s.revision())
 }
@@ -86,6 +143,7 @@ struct Product {
     dest: PathBuf,
     before: Option<Stamp>,
     backup: Option<tempfile::NamedTempFile>,
+    published: Option<Stamp>,
 }
 
 impl Target {
@@ -113,6 +171,7 @@ impl Target {
                 dest,
                 before,
                 backup: None,
+                published: None,
             });
         }
         ensure!(
@@ -197,6 +256,58 @@ fn distinct(left: &Path, right: &Path) -> Result<()> {
     Ok(())
 }
 
+impl Product {
+    fn install(&mut self) -> Result<()> {
+        let staged = Stamp::required(&self.src)?;
+        ensure!(stamp(&self.dest)? == self.before, "File changed on disk");
+        if self.backup.is_some() {
+            fs::rename(&self.src, &self.dest)?;
+        } else {
+            fs::hard_link(&self.src, &self.dest)?;
+        }
+        // Rename and hard-link creation can change ctime. Record the exact
+        // resulting stamp only after proving this is the file we staged.
+        self.published = Some(staged.published(&self.dest)?);
+        Ok(())
+    }
+
+    fn retain_backup(&mut self, message: &mut String) {
+        if let Some(mut b) = self.backup.take() {
+            b.disable_cleanup(true);
+            message.push_str(&format!("; backup {}", b.path().display()));
+        }
+    }
+
+    fn rollback(&mut self, message: &mut String) {
+        let owns_file = self
+            .published
+            .as_ref()
+            .is_some_and(|v| stamp(&self.dest).is_ok_and(|current| current.as_ref() == Some(v)));
+        if !owns_file {
+            message.push_str(&format!(
+                "; rollback skipped, file changed or unavailable: {}",
+                self.dest.display()
+            ));
+            self.retain_backup(message);
+        } else if let Some(b) = self.backup.take() {
+            if let Err(e) = b.persist(&self.dest) {
+                message.push_str(&format!(
+                    "; failed to restore {}: {}",
+                    self.dest.display(),
+                    e.error
+                ));
+                self.backup = Some(e.file);
+                self.retain_backup(message);
+            }
+        } else if let Err(err) = fs::remove_file(&self.dest) {
+            message.push_str(&format!(
+                "; failed to remove {}: {err}",
+                self.dest.display()
+            ));
+        }
+    }
+}
+
 // All destinations are checked before the first rename. Keep rollback files
 // outside the staging directories so a failed restore can be recovered.
 fn publish(products: &mut [Product]) -> Result<()> {
@@ -218,33 +329,14 @@ fn publish(products: &mut [Product]) -> Result<()> {
         }
     }
     for i in 0..products.len() {
-        let p = &products[i];
-        let write = stamp(&p.dest).and_then(|current| {
-            ensure!(current == p.before, "File changed on disk");
-            if p.backup.is_some() {
-                fs::rename(&p.src, &p.dest)?;
-            } else {
-                fs::hard_link(&p.src, &p.dest)?;
-            }
-            Ok(())
-        });
-        if let Err(e) = write {
+        let p = &mut products[i];
+        if let Err(e) = p.install() {
             let mut message = format!("Failed to publish {}: {e}", p.dest.display());
+            if p.before.is_some() && !stamp(&p.dest).is_ok_and(|v| v == p.before) {
+                p.retain_backup(&mut message);
+            }
             for old in products[..i].iter_mut().rev() {
-                if let Some(b) = old.backup.take() {
-                    if let Err(mut e) = b.persist(&old.dest) {
-                        let path = e.file.path().display().to_string();
-                        message.push_str(&format!(
-                            "; failed to restore {}: {}, backup {path}",
-                            old.dest.display(),
-                            e.error
-                        ));
-                        // Even if persistence failed, leave the original contents on disk.
-                        e.file.disable_cleanup(true);
-                    }
-                } else if let Err(err) = fs::remove_file(&old.dest) {
-                    message.push_str(&format!("; failed to remove {}: {err}", old.dest.display()));
-                }
+                old.rollback(&mut message);
             }
             anyhow::bail!(message)
         }
@@ -277,6 +369,7 @@ pub struct Writes {
     sequence: bool,
     source: Option<PathBuf>,
     protected: Vec<PathBuf>,
+    protected_ids: std::collections::HashSet<Identity>,
     locks: HashMap<Identity, DirectoryLock>,
 }
 impl Writes {
@@ -414,21 +507,16 @@ impl Writes {
         Ok(())
     }
 
-    pub fn published_revision(&mut self) -> Result<String> {
+    pub fn published_revision(&mut self, staged: &Stamp) -> Result<String> {
         let target = self.outputs.pop().context("missing document output")?;
         // Dropping a staging hard link changes ctime. Keep the directory lock.
         drop(target.stage);
-        Ok(stamp(&target.path)?
-            .context("Published file disappeared")?
-            .revision())
+        Ok(staged.published(&target.path)?.revision())
     }
 
     fn collect_open(&mut self, tabs: &Value, binding: Option<&Value>) -> Result<()> {
         for tab in tabs.as_array().context("missing open documents")? {
             let file = Path::new(tab["filename"].as_str().context("missing filename")?);
-            if !file.is_absolute() {
-                continue;
-            }
             let owner = binding.filter(|args| match &args["sprite"] {
                 Value::Null => tab["active"] == true,
                 Value::Number(_) => tab["id"] == args["sprite"],
@@ -437,19 +525,30 @@ impl Writes {
                 }
                 _ => false,
             });
-            for path in [Some(file), tab["original"].as_str().map(Path::new)]
+            let original = tab["original"].as_str().map(Path::new);
+            // The name may now refer to another file. Only a save to the
+            // owner's source path gets the separate revision check in Lua.
+            let saving_original = owner.and_then(|a| a["file"].as_str()).map(Path::new)
+                == Some(original.unwrap_or(file));
+            if !saving_original && let Some(revision) = tab["revision"].as_str() {
+                self.protected_ids.insert(revision_identity(revision)?);
+            }
+            let canonical = tab["resolved"].as_str().map(Path::new);
+            for path in [Some(file), original, canonical]
                 .into_iter()
                 .flatten()
+                .filter(|path| path.is_absolute())
             {
                 if let Some(args) = owner {
                     if let Some(dest) = args["file"].as_str().map(Path::new)
                         && dest != path
+                        && !(saving_original && Some(path) == canonical)
                         && aliases(dest, path)?
                     {
                         anyhow::bail!("Output aliases an open sprite: {}", dest.display());
                     }
                 } else {
-                    self.protected.push(resolved(path));
+                    self.protected.push(path.to_owned());
                 }
             }
         }
@@ -495,6 +594,13 @@ impl Writes {
         if let Some(source) = &self.source {
             distinct(source, dest)?;
         }
+        if !self.protected_ids.is_empty() && dest.try_exists()? {
+            ensure!(
+                !self.protected_ids.contains(&identity(dest)?),
+                "Output belongs to an open sprite: {}",
+                dest.display()
+            );
+        }
         for path in &self.protected {
             ensure!(
                 !aliases(dest, path)?,
@@ -505,7 +611,7 @@ impl Writes {
         Ok(())
     }
 
-    pub fn verify(&self, name: &str, mut response: Value) -> Result<Value> {
+    pub fn verify(&self, name: &str, mut response: Value) -> Result<(Value, Option<Stamp>)> {
         let expected = response
             .as_object_mut()
             .and_then(|o| o.remove("expectedFiles"))
@@ -558,8 +664,25 @@ impl Writes {
                 item.dest.display()
             );
         }
+        // Check the actual output set first. A sequence may have no file at
+        // the requested basename and must never be acknowledged as a document.
+        let staged = if let Some(token) = response
+            .as_object_mut()
+            .and_then(|o| o.remove("pendingSave"))
+        {
+            ensure!(
+                self.persistent
+                    && !self.sequence
+                    && products.len() == 1
+                    && token == json!(products[0].src),
+                "invalid save confirmation token"
+            );
+            Some(Stamp::required(&products[0].src)?)
+        } else {
+            None
+        };
         publish(&mut products)?;
-        Ok(response)
+        Ok((response, staged))
     }
 }
 
@@ -601,14 +724,46 @@ fn creation_and_batch_save_as_require_consent() -> Result<()> {
 }
 
 #[test]
+fn published_version_rejects_replacement_and_in_place_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("doc.png");
+    for i in 0..64 {
+        let mut args = json!({"file":file});
+        let mut writes = Writes::begin("save_sprite", &mut args, true, false)?;
+        let stage = Path::new(args["_stage"]["file"].as_str().unwrap());
+        fs::write(stage, b"editor")?;
+        let (_, staged) =
+            writes.verify("save_sprite", json!({"result":{}, "pendingSave":stage}))?;
+        // Replace after the actual publish but before acknowledging the save.
+        if i % 2 == 0 {
+            let other = dir.path().join("other.png");
+            fs::write(&other, b"extern")?;
+            fs::rename(other, &file)?;
+        } else {
+            fs::write(&file, b"externally modified")?;
+        }
+        let error = writes.published_revision(&staged.unwrap()).unwrap_err();
+        assert!(error.to_string().contains("changed on disk"));
+        assert!(fs::read(&file)?.starts_with(b"extern"));
+    }
+    Ok(())
+}
+
+#[test]
 fn hold_directory_lock_until_live_acknowledgement() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("doc.png");
     let mut args = json!({"file":file});
     let mut writes = Writes::begin("save_sprite", &mut args, true, false)?;
     fs::write(args["_stage"]["file"].as_str().unwrap(), b"pixels")?;
-    writes.verify("save_sprite", json!({"result":{}}))?;
-    assert_eq!(writes.published_revision()?, input_revision(&file).unwrap());
+    let (_, staged) = writes.verify(
+        "save_sprite",
+        json!({"result":{},"pendingSave":args["_stage"]["file"]}),
+    )?;
+    assert_eq!(
+        writes.published_revision(&staged.unwrap())?,
+        input_revision(&file).unwrap()
+    );
     let another = || Writes::begin("save_palette", &mut json!({"file":file}), false, false);
     assert!(another().is_err());
     // Model a concurrent fork holding a copy of this descriptor until exec.
@@ -731,7 +886,10 @@ fn reject_redirected_single_document() -> Result<()> {
     let stage = Path::new(args["_stage"]["file"].as_str().unwrap());
     fs::write(stage.with_file_name("out1.png"), b"new")?;
     let err = w
-        .verify("save_sprite", json!({"expectedFiles":1}))
+        .verify(
+            "save_sprite",
+            json!({"expectedFiles":1,"pendingSave":args["_stage"]["file"]}),
+        )
         .unwrap_err();
     assert!(err.to_string().contains("requires one file"));
     assert!(!dir.path().join("out1.png").exists());
@@ -775,6 +933,49 @@ fn reject_truncated_sequence_before_publication() -> Result<()> {
 }
 
 #[test]
+fn rollback_never_claims_external_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for i in 0..64 {
+        let dest = dir.path().join(format!("frame-{i}"));
+        let src = dir.path().join(format!("render-{i}"));
+        fs::write(&src, b"ours")?;
+        let backup = if i % 2 == 0 {
+            fs::write(&dest, b"previous")?;
+            let b = tempfile::NamedTempFile::new_in(dir.path())?;
+            fs::copy(&dest, b.path())?;
+            Some(b)
+        } else {
+            None
+        };
+        let previous = backup.as_ref().map(|b| b.path().to_owned());
+        let mut p = Product {
+            before: stamp(&dest)?,
+            src,
+            dest,
+            backup,
+            published: None,
+        };
+        p.install()?;
+        if i % 4 < 2 {
+            let external = dir.path().join("external");
+            fs::write(&external, b"theirs")?;
+            fs::rename(external, &p.dest)?;
+        } else {
+            fs::write(&p.dest, b"theirs")?;
+        }
+        let mut error = String::new();
+        p.rollback(&mut error);
+        assert!(error.contains("rollback skipped") && error.contains(&format!("frame-{i}")));
+        assert_eq!(fs::read(&p.dest)?, b"theirs");
+        if let Some(path) = previous {
+            assert!(error.contains(&path.display().to_string()));
+            assert_eq!(fs::read(path)?, b"previous");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_publication_restores_old_files_and_removes_new_ones() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut products = ["old", "new", "missing"].map(|name| Product {
@@ -782,6 +983,7 @@ fn failed_publication_restores_old_files_and_removes_new_ones() -> Result<()> {
         dest: dir.path().join(name),
         before: None,
         backup: None,
+        published: None,
     });
     fs::write(&products[0].dest, b"original")?;
     products[0].before = stamp(&products[0].dest)?;

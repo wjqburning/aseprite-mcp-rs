@@ -10,7 +10,7 @@ In grouped calls, put the short `kind` and its fields inside `operation`. Use `i
 - Use `draw` with `kind=pixels` for exact samples or a legend and rows for a block. Choose `kind=shapes` for geometry and `kind=text` for lettering. Use `edit_colors` (`kind=outline`) for an edge on one layer. Limit the frame range explicitly when outlining a single pose.
 - Use `set_selection` and `edit_selection` (`kind=modify`) in live or session mode for a persistent selection. For a file-based transform supply `rect` to `edit_selection` (`kind=transform`). Pixels outside the canvas are clipped.
 - Group supported edits in `apply_batch` for one transaction. Put the qualified ID (e.g. `draw.pixels`) in `tool` and the fields in `args`. Put the target and backend on the outer request.
-- Where supported, add top-level `"feedback":{"frame":1}` for the final composite PNG, pixel stats and single-frame checks. Limit `include` to what you need. If `feedback.ok` is false, the edit already ran. Read the frame separately instead of replaying the edit. Verify individual layer pixels with `inspect_sprite` (`kind=pixels`).
+- Where supported, add top-level `"feedback":{"frame":1}` for the final composite PNG, pixel stats and single-frame checks. Limit `include` to what you need. If `feedback.ok` is false, the edit already ran. Keep successful results and any new preview ID. Check `feedback.errors` and read missing results separately. Never replay the edit. Verify individual layer pixels with `inspect_sprite` (`kind=pixels`).
 
 Example for frame 1 of a writable RGB sprite with layer `ink`
 
