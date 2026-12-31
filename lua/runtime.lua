@@ -301,6 +301,10 @@ local function ani_dir_name(v)
   return v
 end
 
+function MCP.reverse_playback(dir)
+  return dir == "reverse" or dir == "ping_pong_reverse"
+end
+
 local function rect_in(v, what)
   if v == nil then return nil end
   if type(v) ~= "table" then fail("%s must be an object {x, y, width, height}", what or "rect") end
@@ -447,6 +451,8 @@ local function remember(spr, input, flat)
   -- An RGB/gray PNG cannot carry a separately edited working palette.
   if flat then
     doc.png = {grid=spr.gridBounds, layerName=spr.layers[1].name, mode=spr.colorMode}
+    local old = documents[spr.id]
+    if old and old.png then doc.png.namespaces = old.png.namespaces end
     if spr.colorMode ~= ColorMode.INDEXED then doc.png.palette = Palette(spr.palettes[1]) end
   end
   documents[spr.id] = doc
@@ -1238,6 +1244,17 @@ local function has_metadata(obj)
   return nonempty(obj.data) or (obj.color and obj.color.alpha > 0) or props_out(obj)
 end
 
+-- Aseprite owns property values and their undo history. Remember only the
+-- namespace names (not enumerable via obj.properties), including across saves.
+local function plugin_metadata(png, obj)
+  if png.namespaces and obj then
+    for key in pairs(png.namespaces) do
+      for _ in pairs(obj.properties(key)) do return true end
+    end
+  end
+  return false
+end
+
 local function flat_png(spr)
   local png = documents[spr.id] and documents[spr.id].png
   if not png or png.grid ~= spr.gridBounds or spr.useLayerUuids or
@@ -1256,6 +1273,9 @@ local function flat_png(spr)
     return false
   end
   local cel = layer:cel(1)
+  if plugin_metadata(png,spr) or plugin_metadata(png,layer) or plugin_metadata(png,cel) then
+    return false
+  end
   return not cel or (cel.opacity == 255 and cel.zIndex == 0 and not has_metadata(cel) and
     cel.position.x >= 0 and cel.position.y >= 0 and cel.position.x + cel.image.width <= spr.width and
     cel.position.y + cel.image.height <= spr.height)
@@ -3385,10 +3405,22 @@ local function pixel_value(spr, value)
   return spr.colorMode == ColorMode.GRAY and c.grayPixel or c.rgbaPixel
 end
 
-local function visible(spr, background)
+local function visible(spr, background, frame)
   if spr.colorMode == ColorMode.INDEXED then
     local mask = transparent_index(spr,background)
-    return function(px) return px ~= mask end, mask
+    local palettes = spr.palettes
+    local palette = palettes[1]
+    for i = 2, #palettes do
+      if palettes[i].frameNumber > frame then break end
+      palette = palettes[i]
+    end
+    local alpha = {}
+    local size = #palette
+    return function(px)
+      if px == mask or px >= size then return false end
+      if alpha[px] == nil then alpha[px] = palette:getColor(px).alpha end
+      return alpha[px] > 0
+    end, mask
   elseif spr.colorMode == ColorMode.GRAY then
     return function(px) return pc.grayaA(px) > 0 end, 0
   end
@@ -3415,12 +3447,12 @@ handler("palette_remap", true, function(a)
   end
   local plan, total, count = {}, 0, 0
   for _, layer in ipairs(image_layers(spr, a.layer)) do
-    local isVisible = visible(spr,layer.isBackground)
-    for key in pairs(map) do
-      if not isVisible(key) then fail("Transparent source colors cannot be remapped") end
-    end
     independent(layer, selected)
     for _, n in ipairs(list) do
+      local isVisible = visible(spr,layer.isBackground,n)
+      for key in pairs(map) do
+        if not isVisible(key) then fail("Transparent source colors cannot be remapped") end
+      end
       local c = layer:cel(n)
       if c then
         total = total + c.image.width * c.image.height
@@ -3541,7 +3573,7 @@ local function sample_transform(src, area, mask, dst, origin, cx, cy, a)
   local sx, sy, shear = a.scaleX or 1, a.scaleY or 1, a.shearX or 0
   local centerX, centerY = area.x + area.width/2, area.y + area.height/2
   local selection = mask and Selection()
-  local isVisible = visible(src.layer.sprite)
+  local isVisible = visible(src.layer.sprite,false,src.frameNumber)
   local img, pos = src.image, src.position
   local written = 0
   local spr = src.layer.sprite
@@ -3602,7 +3634,7 @@ transform_selection = function(a)
   local extent = c.bounds:union(canvas)
   check_size(extent.width*extent.height)
   local img, origin = MCP.grow_image(spr, c, canvas)
-  local _, clear = visible(spr)
+  local _, clear = visible(spr,false,n)
   for y = area.y, area.y+area.height-1 do
     for x = area.x, area.x+area.width-1 do
       if sel:contains(x,y) then img:drawPixel(x-origin.x,y-origin.y,clear) end
@@ -3671,9 +3703,7 @@ handler("generate_outline", true, function(a)
   independent(layer,selected)
   local inner = a.mode == "inner"
   local radius = a.thickness or 1
-  local isVisible = visible(spr)
   local ink = pixel_value(spr,a.color)
-  if not isVisible(ink) then fail("Outline color must be visible") end
   local filter = a.sourceColor and pixel_value(spr,a.sourceColor)
   local offsets = {}
   for y=-radius,radius do
@@ -3685,7 +3715,7 @@ handler("generate_outline", true, function(a)
   end
   local canvas = Rectangle(0,0,spr.width,spr.height)
   local plan, total, count = {}, 0, 0
-  local function outline(c)
+  local function outline(c, isVisible)
     local extent = c.bounds:union(canvas)
     total = total + extent.width*extent.height
     check_size(total)
@@ -3722,7 +3752,9 @@ handler("generate_outline", true, function(a)
   end
   for _,n in ipairs(list) do
     local c = layer:cel(n)
-    if c then outline(c) end
+    local isVisible = visible(spr,false,n)
+    if not isVisible(ink) then fail("Outline color must be visible") end
+    if c then outline(c,isVisible) end
   end
   app.transaction("MCP outline", function()
     for _,v in ipairs(plan) do v.cel.image,v.cel.position = v.image,v.pos end
@@ -3947,7 +3979,7 @@ end)
 end
 
 local function playback_order(list, dir)
-  if dir == "reverse" or dir == "ping_pong_reverse" then
+  if MCP.reverse_playback(dir) then
     for i = 1, #list // 2 do
       local j = #list - i + 1
       list[i], list[j] = list[j], list[i]
@@ -3988,24 +4020,52 @@ local function atlas_tracks(spr, tag, first, last)
   return {anchors=selected(anchorTrack),events=selected(eventTrack),clips=clips}
 end
 
+-- Keep explicit layouts exact. For an engine-limited atlas, prefer the
+-- usual eight columns, then the nearest layout that fits both axes.
+local function atlas_layout(spr, count, a)
+  local limit = a.atlasLimit or 65535
+  local preferred = a.atlas and math.min(8,count) or math.ceil(math.sqrt(count))
+  local function fits(cols)
+    local w,h = cols*spr.width, math.ceil(count/cols)*spr.height
+    return w <= limit and h <= limit and w*h <= 8388608
+  end
+  local cols = a.columns or preferred
+  if not fits(cols) then
+    if not a.atlasLimit then fail("Frame atlas too large; select fewer frames or a smaller sprite") end
+    if a.columns then
+      fail("Unity atlas with %d columns exceeds %d px per side or 8 megapixels; omit columns for automatic layout",cols,limit)
+    end
+    local best
+    for candidate=1,count do
+      if fits(candidate) and (not best or math.abs(candidate-preferred)<math.abs(best-preferred)) then
+        best = candidate
+      end
+    end
+    if not best then fail("Unity atlas cannot fit %d px per side and 8 megapixels; reduce dimensions or frame count",limit) end
+    cols = best
+  end
+  return cols,cols*spr.width,math.ceil(count/cols)*spr.height
+end
+
 -- Render a bounded, gapless atlas in a single editor call.
 function MCP.inspect_frames(spr, a)
   if a.frames and a.tag then fail("Choose frames or tag, not both") end
   if not (a.frames or a.tag or a.frame or a.active) then a.frames = "all" end
   local list = MCP.frame_list(spr, a)
-  if a.tag and not a.atlas then
+  if a.uniqueFrames then
+    local physical, seen = {}, {}
+    for _,n in ipairs(list) do
+      if not seen[n] then physical[#physical+1],seen[n] = n,true end
+    end
+    list = physical
+  elseif a.tag and not a.atlas then
     playback_order(list,ani_dir_name(MCP.tag(spr, a.tag).aniDir))
   end
   if #list < 1 or #list > 512 then fail("Choose 1 to 512 playback frames") end
-  local cols = math.ceil(math.sqrt(#list))
+  local cols, width, height = atlas_layout(spr,#list,a)
   local tracks
   if a.atlas then
-    cols = a.columns or math.min(8,#list)
     tracks = atlas_tracks(spr,a.tag,list[1],list[#list])
-  end
-  local width, height = cols * spr.width, math.ceil(#list / cols) * spr.height
-  if width * height > 8388608 or math.max(width, height) > 65535 then
-    fail("Frame atlas too large; select fewer frames or a smaller sprite")
   end
   local sheet = Image(width, height, ColorMode.RGB)
   sheet:clear()
@@ -4781,9 +4841,10 @@ metadata_handler("properties", function(a) return a.action ~= "get" end, functio
   elseif act ~= "get" then
     fail("action must be get, set, delete or replace")
   end
-  if key and act ~= "get" and documents[spr.id] then
-    -- Plugin namespaces cannot be enumerated through obj.properties.
-    documents[spr.id].png = nil
+  local png = documents[spr.id] and documents[spr.id].png
+  if key and act ~= "get" and png then
+    png.namespaces = png.namespaces or {}
+    png.namespaces[key] = true
   end
   return { target = a.target or "sprite", pluginKey = key, properties = props_table(P()) }
 end)

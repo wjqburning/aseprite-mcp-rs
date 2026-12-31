@@ -73,6 +73,10 @@ impl Editor {
             let descriptor = format!("{id}.json");
             let png = stage.path().join(&image);
             let mut request = json!({});
+            if engine == "unity" {
+                // The headless Unity 6 verifier supports textures up to 8192 per axis.
+                request["atlasLimit"] = json!(8192);
+            }
             if !sprite.is_null() {
                 request["sprite"] = sprite.clone();
             }

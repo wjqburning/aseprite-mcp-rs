@@ -416,7 +416,7 @@ impl Editor {
             .then(|| style::Rules::read(a))
             .transpose()?;
         let out = d.path().join("frames.png");
-        let mut req = json!({"out":out,"checkBounds":name=="validate_animation"});
+        let mut req = json!({"out":out,"checkBounds":name=="validate_animation","uniqueFrames":rules.is_some()});
         for k in ["sprite", "frame", "frames", "tag", "anchor"] {
             if let Some(v) = a.get(k) {
                 req[k] = v.clone()

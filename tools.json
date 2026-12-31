@@ -8249,7 +8249,7 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 512,
-                  "description": "Default 8 or the frame count if smaller."
+                  "description": "Defaults to at most 8 columns unless Unity needs a different layout. Unity uses at most 8192 pixels per side. Omit to fit automatically."
                 },
                 "pivot": {
                   "type": "object",

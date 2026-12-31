@@ -86,7 +86,7 @@ handler("foot_slide",false,function(a)
       local y = a.groundY-cel.position.y
       local img = cel.image
       if y>=0 and y<img.height then
-        local opaque = visible(spr,layer.isBackground)
+        local opaque = visible(spr,layer.isBackground,n)
         for x=math.max(0,cel.position.x),math.min(spr.width-1,cel.position.x+img.width-1) do
           if opaque(img:getPixel(x-cel.position.x,y)) then
             left,right = left or x,x
@@ -124,8 +124,12 @@ local function directions(spr,a)
     local tag = find_named(spr.tags,name,"tag")
     local source = mirrors[key] and find_named(spr.tags,a.prefix.."_"..mirrors[key],"tag")
     local row = {direction=key,tag=name,status=tag and "existing" or (source and "mirror" or "draw")}
-    if tag then row.first=tag.fromFrame.frameNumber; row.last=tag.toFrame.frameNumber
-    elseif source then row.source=source.name; row.first=source.fromFrame.frameNumber; row.last=source.toFrame.frameNumber end
+    local pose = tag or source
+    if pose then
+      if not tag then row.source = pose.name end
+      row.first,row.last = pose.fromFrame.frameNumber,pose.toFrame.frameNumber
+      row.previewFrame = MCP.reverse_playback(ani_dir_name(pose.aniDir)) and row.last or row.first
+    end
     rows[i],byName[key]=row,row
   end
   return rows,byName
@@ -138,8 +142,8 @@ handler("preview_directions",false,function(a)
   local sheet = Image(spr.width*4,spr.height*(#rows//4),ColorMode.RGB)
   sheet:clear()
   for i,row in ipairs(rows) do
-    if row.first then
-      local im = MCP.render(spr,row.first)
+    if row.previewFrame then
+      local im = MCP.render(spr,row.previewFrame)
       if row.source then im:flip(FlipType.HORIZONTAL) end
       sheet:drawImage(im,Point((i-1)%4*spr.width,(i-1)//4*spr.height))
     end
@@ -196,7 +200,7 @@ local function patch(a,apply)
   end
   local src,base=region(a.sourceFrame),region(a.baseFrame)
   if not src or not base then fail("Source and base require aligned cels and anchors") end
-  local _,transparent=visible(spr,layer.isBackground)
+  local _,transparent=visible(spr,layer.isBackground,a.sourceFrame)
   local function get(t,x,y)
     x,y=x+t.ox,y+t.oy
     if x<0 or y<0 or x>=t.image.width or y>=t.image.height then return transparent end

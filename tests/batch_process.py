@@ -168,6 +168,56 @@ class BatchProcess(unittest.TestCase):
             self.assertEqual((self.folder / "session-log").read_text().splitlines(),
                              ["ping","open_sprite","save_sprite","finish_save","get_sprite_info"])
 
+    def test_cancel_queued_saves_before_dispatch(self):
+        # The first save holds the editor until the test releases it. No
+        # timing assumption about when a second save would reach the worker.
+        (self.folder / "scenario").write_text("session_cancel")
+        with self.server(limit=30000) as c:
+            handle = c.call("open_sprite", backend="session", file="input.aseprite")["handle"]
+            def send(i, tool, **args):
+                msg = dict(jsonrpc="2.0", id=i, method="tools/call", params=dict(name=tool, arguments=args))
+                c.p.stdin.write(json.dumps(msg).encode()+b"\n")
+
+            target = dict(backend="session", sprite=handle)
+            deadline = time.monotonic()+20
+            send(500, "save_sprite", **target, file="first.png")
+            while not (self.folder/"dispatched").exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+
+            queued = {i:dict(target, file=f"queued-{i}.png", requestId=f"q-{i}") for i in range(501, 533)}
+            try:
+                send(533, "save_sprite", **target, file="untracked.png")
+                for i, args in queued.items():
+                    send(i, "save_sprite", **args)
+                    while c.call("get_status", requestId=args["requestId"])["state"] != "queued":
+                        self.assertLess(time.monotonic(), deadline)
+                with self.assertRaisesRegex(RuntimeError, "already registered.*queued"):
+                    c.call("save_sprite", **queued[501])
+                for i in [533, *queued]:
+                    c.rpc("notifications/cancelled", {"requestId": i, "reason":"still queued"}, notice=True)
+                # Cancelled calls need not reply. Check the ledger while the
+                # first save still owns the worker, then verify actual dispatch.
+                for args in queued.values():
+                    while True:
+                        receipt = c.call("get_status", requestId=args["requestId"])
+                        if receipt["state"] != "queued":
+                            break
+                        self.assertLess(time.monotonic(), deadline)
+                    self.assertEqual(receipt["state"], "cancelled")
+                    self.assertFalse(receipt["replayable"])
+            finally:
+                (self.folder/"resume").touch()
+            first = json.loads(read_rpc_line(c.p.stdout, c.pending, deadline))
+            self.assertEqual(first["id"], 500)
+            self.assertFalse(first["result"].get("isError"))
+            with self.assertRaisesRegex(RuntimeError, "already registered.*cancelled"):
+                c.call("save_sprite", **queued[501])
+            c.call("save_sprite", **target, requestId="new", file="last.png")
+            self.assertEqual(sorted(p.name for p in self.folder.glob("*.png")), ["first.png", "last.png"])
+            self.assertEqual((self.folder/"session-log").read_text().splitlines(),
+                             ["ping","open_sprite"]+["save_sprite","finish_save"]*2)
+
     def test_batch_profiles_are_private_and_removed(self):
         with patch.dict(os.environ, ASEPRITE_USER_DIR="/unused", ASEPRITE_USER_FOLDER="/unused"):
             with self.server() as first, self.server() as second:

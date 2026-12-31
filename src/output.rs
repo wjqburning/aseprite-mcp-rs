@@ -109,7 +109,7 @@ impl Editor {
         out: &Path,
     ) -> Result<(Tracks, Sequence, (u32, u32))> {
         let mut req = json!({"atlas":true,"out":out});
-        for k in ["sprite", "columns", "tag"] {
+        for k in ["sprite", "columns", "tag", "atlasLimit"] {
             if let Some(v) = a.get(k) {
                 req[k] = v.clone()
             }

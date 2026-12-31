@@ -88,18 +88,18 @@ Run `python3 -B tests/workflows.py --live --stress` with an empty dedicated edit
 
 ## Asset acceptance
 
-Run `python3 -B tests/assets.py --live --stress --godot godot` with a dedicated idle editor. Add `--unity /path/to/Unity` for a licensed Unity 6 Editor. Both engine checks use temporary projects. The Godot test advances playback and checks every frame. Unity imports two assets and samples four clips on a temporary object with an Animator and a SpriteRenderer. All 12 frame samples must match the expected sprites. Omitting an engine only checks its generated files.
+Run `python3 -B tests/assets.py --live --stress --godot godot` with a dedicated idle editor. Add `--unity /path/to/Unity` for a licensed Unity 6 Editor. Both engine checks use temporary projects. The Godot test advances playback and checks every frame. Unity imports two assets and samples four clips on a temporary object with an Animator and a SpriteRenderer. All 12 frame samples must match the expected sprites. A second editor process plays the saved clips and imports the automatically arranged wide atlas. Asset checks also cover PNG rollback, indexed transparency, reverse previews and unique style counts. `tests/batch_process.py` cancels 32 tracked saves and one ordinary save behind a blocked writer and checks the files and dispatch log. Omitting an engine only checks its generated files.
 
 Run `python3 -B tests/profiles.py` to check tool and skill selection. Use `--lazy /path/to/mcp-lazy` to switch profiles and check cached catalogs. Add `--tokens` with tiktoken 0.12.0 for compact input schemas measured in o200k_base.
 
 | Profile | Tools | Skills | Input tokens |
 |---|---:|---:|---:|
-| `all` | 42 | 6 | 34,526 |
+| `all` | 42 | 6 | 34,547 |
 | `animation` | 22 | 3 | 18,748 |
 | `base` | 13 | 2 | 6,427 |
 | `drawing` | 24 | 4 | 21,954 |
-| `drawing,animation,export` | 31 | 6 | 29,344 |
-| `export` | 16 | 3 | 8,926 |
+| `drawing,animation,export` | 31 | 6 | 29,365 |
+| `export` | 16 | 3 | 8,947 |
 
 These counts cover input schemas only. A client may defer loading tools or add its own prompt. The test compares four separate operations with one 4-step transaction (75% fewer edit calls), checking pixels, timings and properties. The 64-step limit is unchanged.
 

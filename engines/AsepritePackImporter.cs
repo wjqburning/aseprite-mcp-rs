@@ -48,16 +48,21 @@ public static class AsepritePackImporter
                 var sheet = JsonUtility.FromJson<Sheet>(File.ReadAllText(root+"/"+entry.descriptor));
                 string image = root+"/"+entry.image;
                 var importer = (TextureImporter)AssetImporter.GetAtPath(image);
+                Check(importer != null, $"Cannot import atlas {image} as a texture");
+                importer.GetSourceTextureWidthAndHeight(out int width, out int height);
+                int limit = Math.Min(SystemInfo.maxTextureSize, 16384);
+                Check(width > 0 && height > 0 && width <= limit && height <= limit,
+                      $"Atlas {image} is {width}x{height}, device limit {limit}. Export again with automatic columns.");
                 importer.textureType = TextureImporterType.Default;
                 importer.npotScale = TextureImporterNPOTScale.None;
                 importer.mipmapEnabled = false;
                 importer.filterMode = FilterMode.Point;
                 importer.textureCompression = TextureImporterCompression.Uncompressed;
-                importer.maxTextureSize = 16384;
+                importer.maxTextureSize = limit;
                 importer.SaveAndReimport();
                 var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(image);
-                importer.GetSourceTextureWidthAndHeight(out int width, out int height);
-                Check(texture.width == width && texture.height == height, "Atlas was resized");
+                Check(texture != null, $"Unity failed to load {image} ({width}x{height})");
+                Check(texture.width == width && texture.height == height, $"Atlas {image} was resized");
                 var sprites = new Sprite[sheet.frames.Length];
                 for (int n=0; n<sprites.Length; n++)
                 {

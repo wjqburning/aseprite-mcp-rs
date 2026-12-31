@@ -433,51 +433,69 @@ impl ServerHandler for Server {
                 None,
             ));
         }
-        if let Some(Value::String(id)) = args.as_object_mut().unwrap().remove("requestId") {
+        let tracking = args
+            .as_object_mut()
+            .unwrap()
+            .remove("requestId")
+            .and_then(|v| v.as_str().map(str::to_owned));
+        if let Some(id) = &tracking {
+            let mut ledger = self.requests.lock().await;
             if name == "status" {
-                return Ok(text(self.requests.lock().await.query(&id)).into());
+                return Ok(text(ledger.query(id)).into());
             }
-            let history = self.requests.clone();
-            let mut ledger = history.lock().await;
-            match ledger.begin(&id, &name, &args) {
+            match ledger.begin(id, &name, &args) {
                 Ok(Some(reply)) => return Ok(reply.into()),
                 Err(e) => return Ok(failure(e).into()),
                 Ok(None) => {}
             }
-            drop(ledger);
-            let editor = self.editor.clone();
-            // Keep the receipt and the edit together if the client stops waiting.
-            let task = tokio::spawn(async move {
-                let response = editor
-                    .lock()
-                    .await
-                    .call(&name, args, read_only)
-                    .await
-                    .unwrap_or_else(failure);
+        }
+
+        // A reservation prevents duplicate dispatch, but waiting for the
+        // editor must remain cancellable even when a receipt was requested.
+        let editor = tokio::select! {
+            biased;
+            _ = ctx.ct.cancelled() => None,
+            lock = self.editor.clone().lock_owned() => Some(lock),
+        };
+        let cancelled = || failure(anyhow::anyhow!("request cancelled before dispatch"));
+        if let Some(id) = &tracking {
+            let mut ledger = self.requests.lock().await;
+            if editor.is_none() || ctx.ct.is_cancelled() {
+                ledger.cancel(id);
+                return Ok(cancelled().into());
+            }
+            ledger.start(id);
+        }
+        let Some(editor) = editor else {
+            return Ok(cancelled().into());
+        };
+
+        // Once dispatched, finish the save/acknowledgement and receipt
+        // together even if the client stops waiting.
+        let must_finish = tracking.is_some() || args["backend"] == "session";
+        let history = self.requests.clone();
+        let call = async move {
+            let response = editor
+                .call(&name, args, read_only)
+                .await
+                .unwrap_or_else(failure);
+            if let Some(id) = tracking {
                 history.lock().await.finish(&id, &response);
-                response
-            });
-            return Ok(task
+            }
+            response
+        };
+        let result = if must_finish {
+            tokio::spawn(call)
                 .await
                 .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
-                .into());
-        }
-        let call = async {
-            let editor = self.editor.clone().lock_owned().await;
-            if args["backend"] == "session" {
-                // Once dispatched a cancelled client must not drop the lock,
-                // staging files or pending acknowledgement under the worker.
-                tokio::spawn(async move { editor.call(&name, args, read_only).await }).await?
-            } else {
-                editor.call(&name, args, read_only).await
+        } else {
+            tokio::select! {
+                biased;
+                _ = ctx.ct.cancelled() => failure(anyhow::anyhow!("request cancelled")),
+                r = call => r,
             }
         };
-        let result = tokio::select! {
-            biased;
-            _ = ctx.ct.cancelled() => Err(anyhow::anyhow!("request cancelled")),
-            r = call => r,
-        };
-        Ok(result.unwrap_or_else(failure).into())
+        Ok(result.into())
     }
 }
 fn main() -> Result<()> {

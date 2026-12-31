@@ -88,18 +88,18 @@ python3 -B tests/skills.py --examples --lazy --server "$HOME/.local/bin/mcp/asep
 
 ## 素材验收
 
-使用空闲的独立编辑器执行 `python3 -B tests/assets.py --live --stress --godot godot`。有授权的 Unity 6 编辑器可追加 `--unity /path/to/Unity`。两个引擎都使用临时项目。Godot 推进实际播放并逐帧核对。Unity 导入两份素材，在带有 Animator 和 SpriteRenderer 的临时对象上采样四段动画，要求 12 个采样点的精灵全部符合预期。省略某个引擎只检查其生成文件。
+使用空闲的独立编辑器执行 `python3 -B tests/assets.py --live --stress --godot godot`。有授权的 Unity 6 编辑器可追加 `--unity /path/to/Unity`。两个引擎都使用临时项目。Godot 推进实际播放并逐帧核对。Unity 导入两份素材，在带有 Animator 和 SpriteRenderer 的临时对象上采样四段动画，要求 12 个采样点的精灵全部符合预期。再次启动编辑器播放已保存的动画，并导入自动排版的宽图集。素材检查还覆盖 PNG 回滚、索引色透明度、反向预览与风格检查去重。`tests/batch_process.py` 在写入阻塞时取消排队中的 32 个带编号保存和 1 个普通保存，并核对文件和实际调用记录。省略某个引擎只检查其生成文件。
 
 执行 `python3 -B tests/profiles.py` 检查工具与技能筛选。追加 `--lazy /path/to/mcp-lazy` 检查切换配置后的工具列表缓存。可用 tiktoken 0.12.0 追加 `--tokens`，按 o200k_base 统计紧凑输入 Schema。
 
 | 工具集 | 工具数 | 技能数 | 输入 Token |
 |---|---:|---:|---:|
-| `all` | 42 | 6 | 34,526 |
+| `all` | 42 | 6 | 34,547 |
 | `animation` | 22 | 3 | 18,748 |
 | `base` | 13 | 2 | 6,427 |
 | `drawing` | 24 | 4 | 21,954 |
-| `drawing,animation,export` | 31 | 6 | 29,344 |
-| `export` | 16 | 3 | 8,926 |
+| `drawing,animation,export` | 31 | 6 | 29,365 |
+| `export` | 16 | 3 | 8,947 |
 
 统计仅包含输入 Schema。客户端可能按需加载工具，或加入自己的提示词。测试将四次调用合并为一次事务，编辑调用减少 75%，对比像素、时长和属性。步数上限仍为 64。
 

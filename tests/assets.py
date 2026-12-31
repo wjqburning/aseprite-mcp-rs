@@ -10,6 +10,7 @@ import tempfile
 import zlib
 
 from acceptance import SERVER, ROOT, bounds, fails, op, session, wait_for_editor
+from asset_edges import edges
 
 
 def reference(file):
@@ -213,18 +214,21 @@ def check(c, root, backend, rounds=1):
     finally:
         if backend != "batch":
             call("close_sprite", discardChanges=True)
+    edges(c,backend,work,rounds)
     return work
 
 
 def verify_engine(folder, exe, unity=False):
-    def run(args, marker=False):
+    def run(args, marker=None):
         p = subprocess.run([exe] + list(map(str, args)), timeout=600 if unity else 60,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if p.returncode or (marker and "ASEPRITE_PACK_OK" not in p.stdout):
+        if p.returncode or (marker and marker not in p.stdout):
             raise RuntimeError(p.stdout[-3000:])
         if marker:
-            result = next(s for s in p.stdout.splitlines() if "ASEPRITE_PACK_OK" in s)
-            if unity:
+            result = next(s for s in p.stdout.splitlines() if marker in s)
+            if marker == "PLAY_OK Unity":
+                assert result.endswith("clips=4 samples=12 wide=6147x12"), result
+            elif unity:
                 # Three two-frame directions and a separate six-frame default clip.
                 assert result.split()[-2:] == ["assets=2", "samples=12"], result
             print(result)
@@ -234,16 +238,20 @@ def verify_engine(folder, exe, unity=False):
             run(["-batchmode", "-nographics", "-quit", "-createProject", project, "-logFile", "-"])
             assets = project/"Assets"
             shutil.copytree(folder/"unity", assets/"Pack")
+            shutil.copytree(folder/"wide", assets/"Wide")
             (assets/"Editor").mkdir(exist_ok=True)
             shutil.copyfile(assets/"Pack/AsepritePackImporter.cs.txt", assets/"Editor/AsepritePackImporter.cs")
-            run(["-batchmode", "-nographics", "-quit", "-projectPath", project,
-                 "-executeMethod", "AsepritePackImporter.Verify", "-logFile", "-"], True)
+            shutil.copyfile(ROOT/"tests/fixtures/PackPlayback.cs", assets/"Editor/PackPlayback.cs")
+            for method,marker in [("AsepritePackImporter.Verify","ASEPRITE_PACK_OK Unity"),
+                                  ("PackPlayback.Verify","PLAY_OK Unity")]:
+                run(["-batchmode", "-nographics", "-quit", "-projectPath", project,
+                     "-executeMethod", method, "-logFile", "-"], marker)
         else:
             shutil.copytree(folder/"godot", project)
             (project/"project.godot").write_text('config_version=5\n[application]\nconfig/name="Pack verification"\n')
             shutil.copyfile(ROOT/"tests/fixtures/verify_pack.gd", project/"verify.gd")
             run(["--headless", "--path", project, "--import"])
-            run(["--headless", "--path", project, "--script", "res://verify.gd"], True)
+            run(["--headless", "--path", project, "--script", "res://verify.gd"], "ASEPRITE_PACK_OK Godot")
 
 
 if __name__ == "__main__":

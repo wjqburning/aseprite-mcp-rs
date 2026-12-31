@@ -57,11 +57,22 @@ impl Ledger {
             Entry {
                 input,
                 finished: None,
-                state: "running",
+                state: "queued",
                 response: None,
             },
         );
         Ok(None)
+    }
+    pub fn start(&mut self, id: &str) {
+        let entry = self.0.get_mut(id).expect("queued requests never expire");
+        debug_assert_eq!(entry.state, "queued");
+        entry.state = "running";
+    }
+    pub fn cancel(&mut self, id: &str) {
+        let entry = self.0.get_mut(id).expect("queued requests never expire");
+        debug_assert_eq!(entry.state, "queued");
+        entry.state = "cancelled";
+        entry.finished = Some(Instant::now());
     }
     pub fn finish(&mut self, id: &str, response: &Reply) {
         let room = (MAX_BYTES - self.bytes()).min(256 << 10);
@@ -94,13 +105,20 @@ mod tests {
         assert!(ledger.begin("a", "draw", &args)?.is_none());
         assert!(ledger.begin("a", "draw", &args).is_err());
         assert!(ledger.begin("a", "other", &args).is_err());
+        assert_eq!(ledger.query("a")["state"], "queued");
+        ledger.start("a");
         assert_eq!(ledger.query("a")["state"], "running");
         ledger.finish("a", &text(json!("saved")));
         assert!(ledger.begin("a", "draw", &args)?.is_some());
         ledger.0.get_mut("a").unwrap().finished = Some(Instant::now() - TTL);
         assert_eq!(ledger.query("a")["state"], "unknown");
         assert!(ledger.begin("b", "draw", &args)?.is_none());
+        ledger.start("b");
         ledger.finish("b", &text(json!("x".repeat(300000))));
+        ledger.begin("c", "draw", &args)?;
+        ledger.cancel("c");
+        assert_eq!(ledger.query("c")["state"], "cancelled");
+        assert!(ledger.begin("c", "draw", &args).is_err());
         assert!(ledger.begin("b", "draw", &args).is_err());
         assert_eq!(ledger.query("b")["state"], "completed");
         Ok(())
