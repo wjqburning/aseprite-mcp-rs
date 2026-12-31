@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 (unreleased)
+## [0.10.0](https://github.com/wjqburning/aseprite-mcp-rs/releases/tag/v0.10.0)
 
 - Request a PNG preview, pixel statistics and validation results with a single edit or batch. These optional results use the same post-edit frame across Batch, Session and Live.
 - Reuse a previous preview to request a smaller PNG patch. Clients can still request a full frame at any time.
