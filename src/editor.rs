@@ -608,7 +608,10 @@ impl Editor {
                 return Ok(reply);
             }
             let limit = if name == "ask_user" {
-                seconds(args, "timeoutSeconds", Duration::from_secs(300))?
+                let seconds = args["timeoutSeconds"]
+                    .as_f64()
+                    .context("missing dialog timeout")?;
+                Duration::try_from_secs_f64(seconds)?
                     .checked_add(Duration::from_secs(15))
                     .context("timeout too large")?
             } else {

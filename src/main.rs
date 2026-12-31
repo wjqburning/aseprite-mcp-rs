@@ -197,6 +197,15 @@ impl Catalog {
             root.extend(fields);
             return Ok((handler, args));
         }
+        // A schema default is only a hint to clients. Send the same deadline
+        // to the modal dialog and the bridge, even when the caller omits it.
+        if name == "show_dialog"
+            && let Some(fields) = args.as_object_mut()
+        {
+            fields
+                .entry("timeoutSeconds")
+                .or_insert_with(|| schema["properties"]["timeoutSeconds"]["default"].clone());
+        }
         Self::validate(&schema, &args).with_context(|| name.to_owned())?;
         if name == "apply_batch" {
             for (i, op) in args["operations"]
@@ -385,6 +394,65 @@ async fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dialog_deadline_reaches_the_editor() -> Result<()> {
+        let catalog = Catalog::new()?;
+        for (args, expected) in [
+            (json!({}), json!(300)),
+            (json!({"timeoutSeconds":1}), json!(1)),
+            (json!({"timeoutSeconds":1.5}), json!(1.5)),
+            (json!({"timeoutSeconds":3600}), json!(3600)),
+        ] {
+            let (handler, request) = catalog.resolve("show_dialog", args)?;
+            assert_eq!(handler, "ask_user");
+            assert_eq!(request["timeoutSeconds"], expected);
+        }
+        for bad in [json!(null), json!(0), json!(3601), json!("1")] {
+            assert!(
+                catalog
+                    .resolve("show_dialog", json!({"timeoutSeconds":bad}))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn public_tool_guidance() -> Result<()> {
+        let catalog = Catalog::new()?;
+        let described = |field: &Value| {
+            field["description"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        for tool in &catalog.tools {
+            let name = &tool.name;
+            assert!(
+                tool.description
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+                "{name}"
+            );
+            for (key, field) in tool.input_schema["properties"].as_object().unwrap() {
+                // Grouped tools describe each operation next to its own arguments.
+                if key == "operation"
+                    && let Some(arms) = Catalog::variants(tool)
+                {
+                    assert!(
+                        !arms.is_empty() && arms.iter().all(described),
+                        "{name}.{key}"
+                    );
+                } else {
+                    assert!(described(field), "{name}.{key} needs a description");
+                }
+                if let Some(default) = field.get("default") {
+                    assert!(jsonschema::is_valid(field, default), "{name}.{key} default");
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn text_measurement_is_read_only_unless_another_step_writes() -> Result<()> {
         let catalog = Catalog::new()?;

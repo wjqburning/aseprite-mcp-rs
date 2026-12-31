@@ -4833,16 +4833,14 @@ handler("ask_user", false, function(a)
   -- Close the dialog on timeout so it never outlives the caller's wait.
   local timedOut = false
   local timer
-  if a.timeoutSeconds then
-    timer = Timer{ interval = a.timeoutSeconds, ontick = function()
-      timer:stop()
-      timedOut = true
-      dlg:close()
-    end }
-    timer:start()
-  end
+  timer = Timer{ interval = a.timeoutSeconds, ontick = function()
+    timer:stop()
+    timedOut = true
+    dlg:close()
+  end }
+  timer:start()
   dlg:show{ wait = true }
-  if timer then timer:stop() end
+  timer:stop()
   local data = dlg.data
   local pressed
   for i, b in ipairs(buttons) do if data["__button" .. i] then pressed = b end end

@@ -105,7 +105,8 @@ class Client:
                 budget = min(budget, TIMEOUTS["simple_cli_ms"] / 1000)
             budget = args.get("timeoutSeconds", budget)
         elif name == "show_dialog":
-            budget = args.get("timeoutSeconds", 300) + 15
+            timeout = self.catalog[name]["inputSchema"]["properties"]["timeoutSeconds"]
+            budget = args.get("timeoutSeconds", timeout["default"]) + 15
         elif name == "prepare_editor":
             budget = max(budget, args.get("operation", {}).get("waitSeconds", 30))
         elif name != "get_status":
@@ -1888,8 +1889,11 @@ def live_checks(c, root, baseline=()):
             live("close_sprite", sprite=sid, discardChanges=True)
     print("Live failed-close protection, linked cels, undo, redo and verified save passed")
     assert "hasText" in live("read_clipboard", action="info")
-    dialog = c.call("show_dialog", title="MCP test", text="Automatic test (1 second)", timeoutSeconds=1)
-    assert dialog["timedOut"]
+    dialog = c.call("show_dialog", title="MCP test", text="Automatic test (1 second)",
+                    fields=[dict(id="sample", type="entry", value="test")], timeoutSeconds=1)
+    assert dialog["timedOut"] is True and not dialog.get("button"), dialog
+    assert dialog["values"]["sample"] == "test", dialog
+    assert live("inspect_editor", operation=dict(kind="state"))["ui"]
     doc = live("create_sprite", operation=dict(kind="blank", width=16, height=16, layerName="QA-ink"))
     sid = doc["id"]
 

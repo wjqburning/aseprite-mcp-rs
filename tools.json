@@ -1040,16 +1040,20 @@
           "type": "string",
           "enum": [
             "set"
-          ]
+          ],
+          "description": "Set one option after inspecting its current value."
         },
         "section": {
-          "type": "string"
+          "type": "string",
+          "description": "Preference group reported by inspect_editor."
         },
         "option": {
           "type": "string",
           "description": "Option name; nested options use dots, e.g. 'brush.size' with section from the tool prefs"
         },
-        "value": {},
+        "value": {
+          "description": "New setting matching the current option type."
+        },
         "tool": {
           "type": "string",
           "description": "Read tool preferences for this tool id"
@@ -1097,7 +1101,7 @@
   {
     "name": "undo_redo",
     "title": "Undo or redo",
-    "description": "Undo or redo known edits in a live or session document. Batch calls have no shared undo history.",
+    "description": "Reverse or reapply edits in a live tab or a headless session. Check inspect_sprite (kind=info) before undoing unfamiliar work, since history can include manual edits. By default, move one history entry (possibly a whole apply_batch). Use steps for multiple entries. Returns the remaining undoSteps and redoSteps. Separate batch calls share no history.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1106,11 +1110,14 @@
           "enum": [
             "undo",
             "redo"
-          ]
+          ],
+          "description": "undo reverses the latest edit. redo reapplies a previously undone edit."
         },
         "steps": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "Number of history entries to traverse. Check the available count first.",
+          "default": 1
         },
         "sprite": {
           "anyOf": [
@@ -1148,15 +1155,17 @@
   {
     "name": "show_dialog",
     "title": "Show dialog",
-    "description": "Display a dialog in the live editor and return the selected button and fields. Use only when asking in Aseprite is appropriate.",
+    "description": "Ask a person in the live Aseprite window for a choice or form values. For headless work, ask in chat instead. Use buttons for choices (default OK and Cancel) and fields for typed input. The call waits for dismissal and returns values keyed by field ID plus the clicked button label, if any. After timeoutSeconds (default 300), the timer closes the dialog and sets timedOut=true. Proceed only on an explicit affirmative choice.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "title": {
-          "type": "string"
+          "type": "string",
+          "description": "Window caption. Use a short question specific to the task."
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "description": "Prompt above the fields. Each newline starts a new row."
         },
         "fields": {
           "type": "array",
@@ -1164,7 +1173,8 @@
             "type": "object",
             "properties": {
               "id": {
-                "type": "string"
+                "type": "string",
+                "description": "Key in the returned values object."
               },
               "type": {
                 "type": "string",
@@ -1176,12 +1186,16 @@
                   "combobox",
                   "color",
                   "label"
-                ]
+                ],
+                "description": "Text entry by default. Use check for a toggle, combobox for choices, slider for a range or label for static text."
               },
               "label": {
-                "type": "string"
+                "type": "string",
+                "description": "Caption beside the control."
               },
-              "value": {},
+              "value": {
+                "description": "Initial value matching the control, e.g. a boolean for check or an option string for combobox."
+              },
               "text": {
                 "type": "string",
                 "description": "check: text next to the box"
@@ -1194,33 +1208,38 @@
                 "description": "combobox choices"
               },
               "min": {
-                "type": "number"
+                "type": "number",
+                "description": "Slider lower bound (default 0)."
               },
               "max": {
-                "type": "number"
+                "type": "number",
+                "description": "Slider upper bound (default 100)."
               },
               "decimals": {
-                "type": "integer"
+                "type": "integer",
+                "description": "Decimal places for number fields (default 0)."
               }
             },
             "required": [
               "id"
             ],
             "additionalProperties": false
-          }
+          },
+          "description": "Optional controls in display order. Use distinct IDs to retrieve the answers."
         },
         "buttons": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Default ['OK', 'Cancel']"
+          "description": "Button labels in order. The first gets focus. Defaults to OK and Cancel."
         },
         "timeoutSeconds": {
           "type": "number",
           "minimum": 1,
           "maximum": 3600,
-          "description": "Close the dialog and return timedOut=true after this many seconds (default 300)"
+          "description": "How long to wait for a response before closing the dialog, in seconds.",
+          "default": 300
         }
       },
       "additionalProperties": false,
@@ -1245,7 +1264,8 @@
             "info",
             "get_text",
             "get_image"
-          ]
+          ],
+          "description": "Choose a status summary, full text or the current image."
         },
         "backend": {
           "type": "string",
@@ -1282,10 +1302,12 @@
             "set_text",
             "set_image",
             "clear"
-          ]
+          ],
+          "description": "Replace the clipboard with text or an image, or clear it."
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "description": "Replacement content for set_text."
         },
         "file": {
           "type": "string",
@@ -1340,7 +1362,8 @@
             "width",
             "height"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "Crop the rendered sprite for set_image when file is omitted."
         },
         "backend": {
           "type": "string",
@@ -1642,7 +1665,8 @@
       "type": "object",
       "properties": {
         "file": {
-          "type": "string"
+          "type": "string",
+          "description": "Path to the source sprite or image."
         },
         "draft": {
           "type": "boolean",
@@ -1702,10 +1726,12 @@
           "description": "Batch path, live title/ID or required session handle."
         },
         "file": {
-          "type": "string"
+          "type": "string",
+          "description": "Destination path. Omit to save to the document's known path."
         },
         "copy": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Write a separate file without changing the document's path."
         },
         "backend": {
           "type": "string",
@@ -1745,10 +1771,12 @@
           "description": "Batch path, live title/ID or required session handle."
         },
         "save": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Save changes before closing. Requires a known file path."
         },
         "discardChanges": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Allow unsaved edits to be lost on close. Confirm first."
         },
         "backend": {
           "type": "string",
@@ -3520,7 +3548,7 @@
   {
     "name": "draw",
     "title": "Draw",
-    "description": "Paint pixels, shapes, text or images on a layer and frame, or stroke a native brush. Use kind=pixels for exact coordinates and kind=stroke for a stroke path.",
+    "description": "Draw on a sprite layer and frame. Set operation.kind to pixels for exact replacements, stroke for native tools, shapes for geometry, text for lettering or image to place a file. Use edit_cels to reposition a cel and edit_tiles to place tiles. Batch writes the source file unless save=false. Live and session edits stay in memory until saved with save_sprite. Pixels return a drawn count. If feedback.ok is false, inspect feedback.errors instead of repeating the edit.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3553,7 +3581,7 @@
           "type": "object",
           "anyOf": [
             {
-              "description": "Sets individual pixels on a layer/frame (one undo step). Either 'pixels' as [{x,y,color}], or pixel art as 'rows' of characters with a 'legend' mapping each character to a color; rows start at (x,y). Unmapped ' ' and '.' are skipped; map '.' to 'transparent' to erase. The cel grows as needed; pixels outside the canvas are dropped.",
+              "description": "Set exact pixels in one undo step. Supply pixels or rows with a legend. Out-of-canvas pixels are skipped.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -3611,13 +3639,15 @@
                       "color"
                     ],
                     "additionalProperties": false
-                  }
+                  },
+                  "description": "Canvas positions and colors to write directly."
                 },
                 "rows": {
                   "type": "array",
                   "items": {
                     "type": "string"
-                  }
+                  },
+                  "description": "Character rows starting at (x,y). Pair with legend."
                 },
                 "legend": {
                   "type": "object",
@@ -3635,7 +3665,8 @@
                       }
                     ],
                     "description": "'#rrggbb', '#rrggbbaa', a name, a palette index, or {r,g,b,a} / {h,s,v,a} / {h,s,l,a} / {gray,a}"
-                  }
+                  },
+                  "description": "Map each character to a color. Unmapped spaces and dots are skipped. Map a dot to transparent to erase."
                 },
                 "x": {
                   "type": "integer",
@@ -3683,7 +3714,8 @@
                   "description": "1-based frame. Defaults to active or 1."
                 },
                 "tool": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Native tool, e.g. pencil, eraser, line or paint_bucket."
                 },
                 "points": {
                   "type": "array",
@@ -3703,7 +3735,8 @@
                     ],
                     "additionalProperties": false
                   },
-                  "minItems": 1
+                  "minItems": 1,
+                  "description": "Ordered canvas path. Use one point for a fill and four for a curve."
                 },
                 "color": {
                   "anyOf": [
@@ -3828,7 +3861,8 @@
                 },
                 "brushSize": {
                   "type": "integer",
-                  "minimum": 1
+                  "minimum": 1,
+                  "description": "Circular brush diameter in pixels when brush is omitted."
                 },
                 "ink": {
                   "type": "string",
@@ -3838,23 +3872,28 @@
                     "copy_color",
                     "lock_alpha",
                     "shading"
-                  ]
+                  ],
+                  "description": "How the brush combines foreground and existing pixels."
                 },
                 "opacity": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 255
+                  "maximum": 255,
+                  "description": "Stroke strength from 0 to 255."
                 },
                 "tolerance": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 255
+                  "maximum": 255,
+                  "description": "Color matching tolerance for fills and selections."
                 },
                 "contiguous": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "Restrict matching pixels to a connected region."
                 },
                 "pixelPerfect": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "Remove redundant corner pixels in freehand strokes."
                 },
                 "button": {
                   "type": "string",
@@ -3871,14 +3910,16 @@
                     "add",
                     "subtract",
                     "intersect"
-                  ]
+                  ],
+                  "description": "How a selection tool combines its mask with the current selection."
                 },
                 "tilemapMode": {
                   "type": "string",
                   "enum": [
                     "pixels",
                     "tiles"
-                  ]
+                  ],
+                  "description": "Edit individual pixels or whole tiles."
                 },
                 "tilesetMode": {
                   "type": "string",
@@ -3886,7 +3927,8 @@
                     "manual",
                     "auto",
                     "stack"
-                  ]
+                  ],
+                  "description": "How pixel edits update tiles in the tileset."
                 }
               },
               "additionalProperties": false,
@@ -3898,7 +3940,7 @@
               "x-handler": "use_tool"
             },
             {
-              "description": "Draw an image file at (x,y). Use blend to composite, copy to overwrite the area or replace to swap the whole cel. Indexed files use their own colors and require matching colors in indexed destinations. Optional crop, scale or target size.",
+              "description": "Place an image from disk. Crop before resizing. Indexed destinations require matching colors.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -3924,13 +3966,16 @@
                   "description": "1-based frame. Defaults to active or 1."
                 },
                 "file": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Source image path."
                 },
                 "x": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Destination left edge in pixels (default 0)."
                 },
                 "y": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Destination top edge in pixels (default 0)."
                 },
                 "mode": {
                   "type": "string",
@@ -3938,15 +3983,18 @@
                     "blend",
                     "copy",
                     "replace"
-                  ]
+                  ],
+                  "description": "Blend by default, copy to overwrite the region or replace to swap the entire cel."
                 },
                 "opacity": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 255
+                  "maximum": 255,
+                  "description": "Image opacity from 0 to 255."
                 },
                 "blendMode": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Compositing method for blend mode."
                 },
                 "sourceRect": {
                   "type": "object",
@@ -3970,17 +4018,21 @@
                     "width",
                     "height"
                   ],
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "description": "Crop rectangle in source pixels."
                 },
                 "scale": {
                   "type": "number",
-                  "exclusiveMinimum": 0
+                  "exclusiveMinimum": 0,
+                  "description": "Resize factor applied before explicit dimensions."
                 },
                 "width": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Final image width in pixels."
                 },
                 "height": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Final image height in pixels."
                 }
               },
               "additionalProperties": false,
@@ -3991,7 +4043,7 @@
               "x-handler": "draw_image"
             },
             {
-              "description": "Draws text onto a layer. In live mode it uses Aseprite's text renderer with any font Aseprite knows (its built-in 'Aseprite' pixel font, or an installed system font by name such as 'Arial'). In batch mode, or with font='builtin', it uses a built-in 5x7 pixel font that can be scaled by whole numbers. Multi-line text with \\n is supported.",
+              "description": "Draw multiline text or measure it without painting. Installed fonts require live mode. Headless rendering uses the built-in 5×7 font.",
               "type": "object",
               "properties": {
                 "kind": {
@@ -4017,13 +4069,16 @@
                   "description": "1-based frame. Defaults to active or 1."
                 },
                 "text": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Nonempty text. Newlines separate lines."
                 },
                 "x": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Horizontal anchor in pixels, interpreted by align (default 0)."
                 },
                 "y": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "Top edge in pixels (default 0)."
                 },
                 "color": {
                   "anyOf": [
@@ -4078,7 +4133,8 @@
                 "opacity": {
                   "type": "integer",
                   "minimum": 0,
-                  "maximum": 255
+                  "maximum": 255,
+                  "description": "Text opacity from 0 to 255."
                 },
                 "measureOnly": {
                   "type": "boolean",
@@ -4267,7 +4323,8 @@
                     ],
                     "additionalProperties": false
                   },
-                  "minItems": 1
+                  "minItems": 1,
+                  "description": "Geometry in paint order, in canvas pixels."
                 },
                 "color": {
                   "anyOf": [
@@ -4300,7 +4357,8 @@
                   "description": "Opacity of the whole drawing when composited"
                 },
                 "blendMode": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "How shapes composite with existing pixels."
                 }
               },
               "additionalProperties": false,
@@ -4310,7 +4368,8 @@
               ],
               "x-handler": "draw_shapes"
             }
-          ]
+          ],
+          "description": "Choose one kind and put its arguments here. Keep sprite, backend, save and feedback outside operation."
         },
         "feedback": {
           "$ref": "data/feedback.json"
@@ -4703,7 +4762,7 @@
   {
     "name": "set_selection",
     "title": "Set selection",
-    "description": "Create, modify or load a selection. Use inspect_sprite for selection bounds. A selection persists across calls in live and session modes.",
+    "description": "Define the selection mask without moving pixels. Use edit_selection to change selected content or inspect_sprite to read bounds. Use rect for boxes or ellipses, points for polygons and point for the magic wand. Shape actions replace the mask unless you specify a combination mode. Live and session retain the selection across calls, while batch does not. Returns empty and, for a nonempty mask, bounds.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4750,11 +4809,12 @@
             "modify",
             "move",
             "load"
-          ]
+          ],
+          "description": "Choose a shape, sample with magic_wand or by_color, select all or content, clear with none, invert, reselect, modify the edge, move the mask or load a file."
         },
         "file": {
           "type": "string",
-          "description": "save/load: .msk (Aseprite selection file) or an image (opaque pixels = selected)"
+          "description": "Required for load. Supply a .msk file or an image whose visible pixels form the mask."
         },
         "mode": {
           "type": "string",
@@ -4763,7 +4823,8 @@
             "add",
             "subtract",
             "intersect"
-          ]
+          ],
+          "description": "Combine a shape or image mask with the current selection. Defaults to replace. Native .msk loading uses Aseprite's Load Mask command."
         },
         "rect": {
           "type": "object",
@@ -4787,7 +4848,8 @@
             "width",
             "height"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "Canvas rectangle in pixels for rect or the bounding box for ellipse."
         },
         "points": {
           "type": "array",
@@ -4806,7 +4868,8 @@
               "y"
             ],
             "additionalProperties": false
-          }
+          },
+          "description": "At least three ordered canvas vertices for polygon. The path closes automatically."
         },
         "point": {
           "type": "object",
@@ -4822,7 +4885,8 @@
             "x",
             "y"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "Seed pixel for magic_wand in canvas coordinates."
         },
         "color": {
           "anyOf": [
@@ -4837,15 +4901,19 @@
               "additionalProperties": {}
             }
           ],
-          "description": "'#rrggbb', '#rrggbbaa', a name, a palette index, or {r,g,b,a} / {h,s,v,a} / {h,s,l,a} / {gray,a}"
+          "description": "Target for by_color. Use #rrggbb, #rrggbbaa, a color name, a palette index or an RGB, HSV, HSL or gray object."
         },
         "tolerance": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 255
+          "maximum": 255,
+          "description": "Color difference allowed for magic_wand and by_color, from 0 (exact) to 255.",
+          "default": 0
         },
         "contiguous": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Limit magic_wand to connected pixels around point.",
+          "default": true
         },
         "modifier": {
           "type": "string",
@@ -4853,23 +4921,33 @@
             "expand",
             "contract",
             "border"
-          ]
+          ],
+          "description": "How modify changes the mask edge.",
+          "default": "expand"
         },
         "quantity": {
-          "type": "integer"
+          "type": "integer",
+          "description": "Distance in pixels for modify.",
+          "default": 1
         },
         "brush": {
           "type": "string",
           "enum": [
             "circle",
             "square"
-          ]
+          ],
+          "description": "Corner shape used by modify.",
+          "default": "circle"
         },
         "dx": {
-          "type": "integer"
+          "type": "integer",
+          "description": "Horizontal mask offset for move in pixels, positive right.",
+          "default": 0
         },
         "dy": {
-          "type": "integer"
+          "type": "integer",
+          "description": "Vertical mask offset for move in pixels, positive down.",
+          "default": 0
         },
         "backend": {
           "type": "string",
@@ -7035,7 +7113,8 @@
             ]
           },
           "minItems": 1,
-          "maxItems": 64
+          "maxItems": 64,
+          "description": "Ordered edits on the same sprite. Later steps see the results of earlier ones."
         },
         "feedback": {
           "$ref": "data/feedback.json"
@@ -7996,15 +8075,18 @@
           "enum": [
             "create",
             "restore"
-          ]
+          ],
+          "description": "Create a checkpoint or restore a checkpoint to a new file."
         },
         "file": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Native .aseprite or .ase checkpoint path, written on create and read on restore."
         },
         "out": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "New destination path required for restore."
         }
       },
       "additionalProperties": false,
@@ -8062,7 +8144,8 @@
         "tag": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "description": "Limit the atlas to the frames of this animation tag."
         },
         "pivotAnchor": {
           "type": "string",
@@ -8105,7 +8188,7 @@
   {
     "name": "preview_scene",
     "title": "Preview scene",
-    "description": "Arrange up to 32 sprites back to front in one inline PNG with position, frame and opacity per sprite. Source documents stay unchanged.",
+    "description": "Check the layout of up to 32 sprites in one inline PNG. Use preview for a single sprite or export_assets to write a file. Place items back to front on the width × height canvas. maxSize scales the result after compositing, so it never changes item coordinates. Use batch for files or live for open tabs. Set checkerboard=false to retain transparent pixels. Sources stay unchanged.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -8121,12 +8204,14 @@
         "width": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 4096
+          "maximum": 4096,
+          "description": "Scene width in pixels before preview scaling."
         },
         "height": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 4096
+          "maximum": 4096,
+          "description": "Scene height in pixels before preview scaling."
         },
         "items": {
           "type": "array",
@@ -8142,27 +8227,33 @@
                     "type": "integer"
                   }
                 ],
-                "description": "Batch file path or live tab title/ID. Defaults to the active live sprite."
+                "description": "Required file path in batch or tab title/ID in live mode."
               },
               "frame": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 65535
+                "maximum": 65535,
+                "description": "1-based source frame.",
+                "default": 1
               },
               "x": {
                 "type": "integer",
                 "minimum": -65535,
-                "maximum": 65535
+                "maximum": 65535,
+                "description": "Left edge in scene pixels, relative to the left of the canvas."
               },
               "y": {
                 "type": "integer",
                 "minimum": -65535,
-                "maximum": 65535
+                "maximum": 65535,
+                "description": "Top edge in scene pixels, increasing downwards."
               },
               "opacity": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 255
+                "maximum": 255,
+                "description": "0 hides this sprite and 255 preserves its original alpha.",
+                "default": 255
               }
             },
             "additionalProperties": false,
@@ -8173,24 +8264,29 @@
             ]
           },
           "minItems": 1,
-          "maxItems": 32
+          "maxItems": 32,
+          "description": "Draw in array order. Later sprites cover earlier ones. Areas outside the scene are clipped."
         },
         "background": {
           "type": "string",
-          "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+          "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+          "description": "Canvas fill as #RRGGBB or #RRGGBBAA. Omit for a transparent canvas."
         },
         "maxSize": {
           "type": "integer",
           "minimum": 64,
           "maximum": 2048,
-          "description": "Longest side of the preview (default 512)"
+          "description": "Upper limit in pixels for the longest side of the returned PNG.",
+          "default": 512
         },
         "pixelGrid": {
           "type": "boolean",
           "description": "Faint lines between pixels at high zoom (default true)"
         },
         "checkerboard": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Show checks behind transparent pixels. Disable to preserve transparency.",
+          "default": true
         }
       },
       "additionalProperties": false,

@@ -99,6 +99,8 @@ Read and write paths are separate. For example, `preview` returns an inline imag
 
 Public tool names use lowercase `snake_case` with the action first, as in `create_sprite` and `inspect_sprite`. The short forms are `draw`, `preview` and `undo_redo`. Within a group, omit words the tool already supplies. For example, use `edit_layers` with `kind=add` and `draw` with `kind=pixels`.
 
+**Live dialogs.** Use `show_dialog` when someone is at the editor. For unattended runs, collect input in chat first. The dialog waits up to 300 seconds by default. Set `timeoutSeconds` to 1–3600 to change the interval. The result includes `values` keyed by field ID and the clicked `button` label, if any. The timer closes the dialog and returns `timedOut=true` on expiry. Continue only if the expected affirmative button was clicked. A client with a shorter timeout can stop waiting before the dialog closes.
+
 ## Saving and exporting
 
 **Saving files.** The server verifies on-disk changes before reporting a save or closing a tab with `save=true`. Save new tabs to a named file first. Cooperating servers lock the output directory during writes and batch edits. If it is busy, wait for the other operation to finish and recheck the file. Manual edits, raw scripts and other programs can still write independently.

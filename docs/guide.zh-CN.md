@@ -99,6 +99,8 @@ Windows 下会依次查找 Program Files 中的 Aseprite 和默认 Steam 目录�
 
 公开工具名用小写 `snake_case`，动作在前，例如 `create_sprite`、`inspect_sprite`。`draw`、`preview` 和 `undo_redo` 保留简短写法。组内操作省去工具名已表达的部分，例如 `edit_layers` 用 `kind=add`，`draw` 用 `kind=pixels`。
 
+**Live 对话框**　有人在编辑器前操作时，可用 `show_dialog` 提问。无人值守时，请先在会话中收集输入。默认等待 300 秒，可用 `timeoutSeconds` 指定 1 至 3600 秒。返回的 `values` 以字段 ID 为键，点击按钮后还会返回对应的 `button` 文字。超时后对话框自动关闭并返回 `timedOut=true`。仅在用户明确点击预期的确认按钮后继续。如果客户端的超时时间更短，它可能先于对话框结束等待。
+
 ## 保存与导出
 
 **保存文件。** 服务会先核对磁盘上的写入结果，再报告成功或执行 `save=true` 的关闭请求。新画布请先指定文件名保存。写入和批处理编辑期间，服务会锁定输出目录。若目录忙，请等待另一个操作完成并重新核对文件。手工编辑、自定义脚本和其他程序仍可独立写入。
